@@ -9,6 +9,8 @@ pub extern service Plat {
     /// the new size comes with the next frame. `app.Quality` calls it. Does nothing natively, nor where `BONES_SIZE` gives the size.
     fn canvas(lines: u32) = "bones_plat_canvas";
     fn now_ms() -> f64 = "bones_plat_now_ms";
+    /// Milliseconds since 1970 UTC. For timestamps outside the simulation only.
+    fn unix_ms() -> f64 = "bones_plat_unix_ms";
     /// When this frame began on the clock that paces the screen, for steady steps: in browsers the time that
     /// `requestAnimationFrame` gives, natively `now_ms`. It may lie a little before `now_ms`.
     fn frame_ms() -> f64 = "bones_plat_frame_ms";
@@ -78,6 +80,17 @@ pub extern service Plat {
     /// An empty `out` takes no line.
     fn link_recv(wait_ms: u32, mut out: [u8]) -> i32 = "bones_plat_link_recv";
     fn link_send(text: [u8]) = "bones_plat_link_send";
+    /// Development only, see blood_types.Files. Start one job per kind: read live (0), round (1),
+    /// cursor (2), native replies from the end (3, skip bytes), replace live (4), append a reply (5).
+    /// In a browser 6 remembers a reply and 7 saves the mix and reloads this tab. Neither needs a poll.
+    /// Returns 1 if started. Only the folder or loopback port named by BONES_BLOOD_TYPES.
+    fn blood_types_start(kind: u32, skip: u32, data: [u8]) -> u32 = "bones_plat_blood_types_start";
+    /// -1 while busy, -2 on failure, -3 for an oversized round, otherwise byte count. Consumed when it fits.
+    fn blood_types_poll(kind: u32, mut out: [u8]) -> i32 = "bones_plat_blood_types_poll";
+    /// Yield outside the frame loop, in microseconds. Does nothing on the web.
+    fn rest(us: u32) = "bones_plat_rest";
+    /// After the last frame only. Finishes native writes and puts the last live text in place.
+    fn blood_types_close(live: [u8]) = "bones_plat_blood_types_close";
     /// Like `file_open`, but never waits: natively the file is read on its own thread.
     fn file_start(path: [u8]) -> u32 = "bones_plat_file_start";
     /// When an asset last changed, in milliseconds. -1 when it does not exist, and always on the web.

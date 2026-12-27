@@ -188,6 +188,7 @@ Three more kinds are played like 2D games, but their world is modelled in 3D, wi
 
 | You want | Take | More |
 | --- | --- | --- |
+| to compare jumps while playing and keep parts of each | `blood_types.BloodTypes` | [Blood Types](../BLOOD_TYPES.md) |
 | the game in several languages, with a choice in the settings | `k.texts(TABLE)`, `tools/bones words my_game --lang ar`; `tools/bones guide interface` | [ui](../../engine/ui/README.md#every-language) |
 | square, isometric or hexagonal maps; edges that join by themselves | `sprite.Tiles` | [sprite](../../engine/sprite/README.md) |
 | lamps, torches, sunlight that falls into caves | `sprite.Light`, `sprite.Field` | the same |

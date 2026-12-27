@@ -1,0 +1,487 @@
+namespace blood_types
+
+const PAPER: u32 = 0x14181a
+const INK: u32 = 0xffffff
+const SOFT: u32 = 0xbcc4c6
+const LINE: u32 = 0x3a4346
+const EDGE: u32 = 0x98a3a6
+const HOVER: u32 = 0x2b3437
+fn chip_color(ch: str) -> u32 {
+    if ch == "A" { 0xffc53d } else if ch == "B" { 0x5cc8ff } else if ch == "C" { 0xff8f7a } else if ch == "D" { 0x8ee07a } else { INK }
+}
+fn keycap(k: u32) -> str {
+    if k == 49 { "\\" } else if k == 42 { "Bksp" } else { ui.key_name(k) }
+}
+fn plain_line(t: str) -> str { t.replace("<", "<<").replace("\n", " ").replace("\r", " ") }
+fn style(size: f32, color: u32, strong: bool) -> ui.TextStyle {
+    ui.TextStyle { size, font: if strong { ui.BOLD } else { ui.SANS }, color: ui.rgb(color), line: 1.25 }
+}
+fn box_at(mut c: ui.Canvas, r: ui.Rect, fill: u32, edge: u32, border: f32) {
+    c.rect(r, ui.Paint { fill: ui.rgb(fill), border, border_color: ui.rgb(edge) })
+}
+// Bare canvas text does not shorten a long word. Only the compact strip may shorten a name.
+fn fit(mut c: ui.Canvas, t: str, font: ui.TextStyle, w: f32) -> str {
+    let full = plain_line(t)
+    if c.measure(full, font, 0.0).0 <= w { return full }
+    let end = t.len()
+    while end > 0 {
+        end = t.floor_char_boundary(end - 1)
+        let cut = plain_line("${t[0..end]}…")
+        if c.measure(cut, font, 0.0).0 <= w { return cut }
+    }
+    ""
+}
+fn middle(mut c: ui.Canvas, r: ui.Rect, text: str, size: f32, ink: u32) {
+    centered(mut c, r, text, ui.TextStyle { align: .Center, ..style(size, ink, true) })
+}
+fn centered(mut c: ui.Canvas, r: ui.Rect, text: str, font: ui.TextStyle) {
+    let f = font
+    if c.measure(plain_line(text), f, 0.0).0 > r.w { f.size -= 1.5 }
+    let t = fit(mut c, text, f, r.w)
+    c.text(t, r.cx(), r.cy() - f.size * 0.625, f, 0.0)
+}
+fn shortcut(mut c: ui.Canvas, x: f32, y: f32, key: u32) -> f32 {
+    if key == 0 { return x }
+    let t = keycap(key)
+    let w = std.f32.max(20.0, c.measure(t, style(12.0, INK, true), 0.0).0 + 10.0)
+    let r = ui.rect(x, y, w, 19.0)
+    box_at(mut c, r, PAPER, EDGE, 1.0)
+    middle(mut c, r, t, 12.0, INK)
+    r.right() + 5.0
+}
+fn badge_size(ch: str) -> f32 {
+    if ch.len() == 3 { 10.0 } else if ch.len() == 2 { 14.0 } else { 15.0 }
+}
+fn chip(mut c: ui.Canvas, r: ui.Rect, ch: str) {
+    if ch.is_empty() { return }
+    let orig = ch == "O"
+    box_at(mut c, r, if orig { PAPER } else { chip_color(ch) }, SOFT, if orig { 2.0 } else { 0.0 })
+    middle(mut c, r, ch, badge_size(ch), if orig { INK } else { PAPER })
+}
+fn Panel.current(p: Panel) -> str {
+    for s in p.slots { if s.on { return s.ch.clone() } }
+    ""
+}
+const HIDDEN: str = "The names are hidden. One of these is the original."
+const ALL_SET: str = "You set every part. All versions play the same now."
+const ADJUST: str = "Adjust parts"
+const COMMENT: str = "Comment"
+const ASK_MORE: str = "Ask for new versions"
+const REFUSED: str = "Answer refused."
+const GAME_SAME: str = "Your game is unchanged."
+fn Panel.version(p: Panel) -> str { "Version ${p.current()} of ${p.slots.len()}" }
+fn Panel.mix(p: Panel) -> bool { !p.original && (p.held || p.keeps() > 0) }
+fn Panel.active(p: Panel) -> str {
+    for v in p.slots { if v.on { return v.name.clone() } }
+    p.title.clone()
+}
+fn Panel.all_set(p: Panel) -> bool { !p.parts.any({ r => r.can_keep && !r.kept }) }
+const ORIGINAL_SAY: str = "The game as it was, without any of these."
+fn Panel.say(p: Panel) -> str {
+    if p.held { return "New versions are here. You are still playing your own mix." }
+    if p.original { return ORIGINAL_SAY }
+    if p.mix() {
+        let n = p.keeps()
+        if p.all_set() { return ALL_SET }
+        if n == 1 { for r in p.parts { if r.kept { return "You changed ${r.name}." } } }
+        return "You changed $n parts."
+    }
+    for v in p.slots { if v.on { return v.say.clone() } }
+    ""
+}
+fn Panel.trial(p: Panel) -> str { if p.replay { "Try it" } else { "Resume" } }
+fn Panel.subject(p: Panel) -> str {
+    if p.mix() { "your mix" } else if p.original { "Original" } else { p.current() }
+}
+fn capital(t: str) -> str { "${std.text.upper(t[0..1])}${t[1..t.len()]}" }
+fn Row.how(r: Row) -> str {
+    if r.at == 2 { return "" }
+    let amount = if r.at == 1 || r.at == 3 { "a bit" } else { "much" }
+    "$amount ${if r.at < 2 { r.low } else { r.high }}"
+}
+fn Row.result(r: Row) -> str {
+    let t = if r.at == 2 { "Just as in ${r.ch}." }
+        else if r.split { "${capital(r.how())} of ${r.ch}'s change." }
+        else { "${capital(r.how())} than in ${r.ch}." }
+    if !r.can_low || !r.can_high { t.push(" As far as it goes.") }
+    t
+}
+fn Panel.omissions(p: Panel) -> str {
+    let lines: Vec<str> = []
+    for item in p.left_out {
+        if item.twin.is_empty() { lines.push("${item.name} was left out. Four is the most.") }
+        else { lines.push("${item.name} was left out, the same as ${item.twin}.") }
+    }
+    std.text.join(lines, " ")
+}
+fn Panel.keeps(p: Panel) -> u64 {
+    let k: u64 = 0
+    for r in p.parts { if r.kept { k += 1 } }
+    k
+}
+/// Explain a blocked reload using the player's current shortcut.
+pub fn Overlay.draft_hint(o: Overlay) -> str {
+    if !o.web { return "Send or clear your note before restarting the game." }
+    let next = if o.touch || o.keys.next == 0 { "tap Reload" }
+        else if o.controller && o.keys.view != ui.PAD_NONE { "hold ${ui.pad_name(o.keys.view)} and press Right" }
+        else { "press ${keycap(o.keys.next)}" }
+    "Send or clear your note, then $next again."
+}
+fn Panel.reload_text(p: Panel, o: Overlay) -> str {
+    if !o.note.is_empty() || !o.refused_note.is_empty() { return o.draft_hint() }
+    let back = if p.restart_base { " You come back to your own mix." } else { "" }
+    if o.web { "They need a reload.$back" } else { "They need a reload.$back Stop and start the game." }
+}
+fn Overlay.status(o: Overlay, p: Panel) -> str {
+    if !o.refusal.is_empty() { return REFUSED }
+    if o.disconnected(p) { return "Waiting" }
+    if o.pending > 0 || !p.delivered && !p.sent.is_empty() { return "Sending…" }
+    if p.sent.is_empty() { return "" }
+    if p.read { "Read" } else { "Sent" }
+}
+fn Overlay.delivery_text(o: Overlay, p: Panel) -> str {
+    if o.failed { return "Not sent. Your words are still here." }
+    let state = o.status(p)
+    if state == "Waiting" { return "Waiting for a connection. Your answer goes out by itself. Keep the game open." }
+    if state == REFUSED || state.is_empty() { return "" }
+    let line = if state == "Sent" { "Sent. Not read yet." } else if state == "Read" { "Read by your agent." } else { return state }
+    if p.sent == "more" {
+        if state == "Sent" && o.age >= 20.0 { line.push(" Tell your agent: read my answer in Blood Types.") }
+        else { line.push(" New versions show up here.") }
+    }
+    line
+}
+fn Overlay.strip_text(o: Overlay, p: Panel, touch: bool) -> str {
+    if p.blind { return HIDDEN }
+    if p.reload { return "New versions are ready. ${p.reload_text(o)}" }
+    if !o.refusal.is_empty() && (o.card > 0.0 || !p.fresh) { return "$REFUSED Open the panel to try again." }
+    if !p.reason.is_empty() { return "Couldn't load the new versions. $GAME_SAME" }
+    if p.held { return p.say() }
+    if p.fresh && p.keeps() == 0 && p.sent.is_empty() {
+        let n = 0u64
+        for v in p.slots { if v.ch != "O" && v.ch != "Y" { n += 1 } }
+        let what = if n == 1 { "1 new version" } else { "$n new versions" }
+        let how = if touch || o.keys.next == 0 { "Tap >" } else if o.controller && o.keys.view != ui.PAD_NONE { "Hold ${ui.pad_name(o.keys.view)} and press Right" } else { "Press ${keycap(o.keys.next)}" }
+        return "$what to try. Nothing changes until you switch. $how for the first one."
+    }
+    let status = o.delivery_text(p)
+    if !status.is_empty() { return status }
+    if p.original && p.keeps() > 0 { return "Your changes come back when you switch." }
+    if p.mix() { return if p.all_set() { ALL_SET } else { "${p.active()}. ${p.say()}" } }
+    if o.card <= 0.0 { return "" }
+    if p.slots.is_empty() { "Nothing to switch yet. Say what feels wrong." } else { p.say() }
+}
+// Input can arrive before any draw. Walk the same controls without a font or a canvas.
+fn Overlay.stops(o: Overlay, p: Panel) -> Vec<Press> {
+    let s = Sheet { keys_only: true }
+    let c = ui.Canvas.blank()
+    s.head(mut c, o, p)
+    s.contents(mut c, o, p)
+    s.answers(mut c, o, p)
+    [h.press for h in s.hits]
+}
+struct Sheet {
+    keys_only: bool = false
+    short: bool = false
+    w: f32 = 364.0
+    y: f32 = 0.0
+    step: f32 = 32.0
+    extra: f32 = 0.0
+    marks: Vec<Mark> = []
+    hits: Vec<Target> = []
+    focus: Press = Press.Idle
+    hot: Press = Press.Idle
+}
+struct Mark {
+    r: ui.Rect
+    text: str = ""
+    font: ui.TextStyle = ui.TextStyle {}
+    fill: u32 = PAPER
+    edge: u32 = PAPER
+    border: f32 = 0.0
+    outline: bool = false
+    fold: f32 = 0.0
+}
+fn Sheet.fill(mut s: Sheet, r: ui.Rect, color: u32) {
+    if !s.keys_only { s.marks.push(Mark { r, fill: color }) }
+}
+fn Sheet.target(mut s: Sheet, r: ui.Rect, a: Press) {
+    s.hits.push(Target { at: r, press: a })
+    if !s.keys_only && a == s.focus { s.marks.push(Mark { r: r.inset(-2.0), outline: true }) }
+}
+fn Sheet.line(mut s: Sheet, mut c: ui.Canvas, t: str, x: f32, y: f32, w: f32, font: ui.TextStyle) -> f32 {
+    if s.keys_only || t.is_empty() { return 0.0 }
+    let text = plain_line(t)
+    let f = ui.TextStyle { size: font.size + s.extra, ..font }
+    let h = c.measure(text, f, w).1
+    s.marks.push(Mark { r: ui.rect(x, y, w, h), text, font: f })
+    h
+}
+fn Sheet.para(mut s: Sheet, mut c: ui.Canvas, t: str, font: ui.TextStyle) {
+    if s.keys_only || t.is_empty() { return }
+    let h = s.line(mut c, t, 0.0, s.y, s.w, font)
+    s.y += h + 5.0
+}
+fn Sheet.label(mut s: Sheet, r: ui.Rect, t: str, size: f32, color: u32) {
+    if !s.keys_only { s.marks.push(Mark { r, text: t.clone(), font: ui.TextStyle { align: .Center, ..style(size + s.extra, color, true) } }) }
+}
+fn Sheet.button(mut s: Sheet, r: ui.Rect, a: Press, t: str, solid: bool) {
+    if !s.keys_only {
+        let bg = if solid { INK } else if s.hot == a { HOVER } else { PAPER }
+        s.marks.push(Mark { r, fill: bg, edge: if solid { INK } else { EDGE }, border: 1.0 })
+        s.label(r.inset(2.0), t, 14.0, if solid { PAPER } else { INK })
+    }
+    s.target(r, a)
+}
+fn Sheet.wide(mut s: Sheet, a: Press, t: str, solid: bool) {
+    s.button(ui.rect(0.0, s.y + 4.0, s.w, s.step), a, t, solid)
+    s.y += s.step + 8.0
+}
+fn Sheet.rule(mut s: Sheet) {
+    if s.keys_only { return }
+    s.fill(ui.rect(0.0, s.y, s.w, 1.0), LINE)
+    s.y += if s.short { 3.0 } else { 5.0 }
+}
+fn Sheet.chip(mut s: Sheet, x: f32, y: f32, ch: str, side: f32) {
+    if s.keys_only || ch.is_empty() { return }
+    let r = ui.rect(x, y, side, side)
+    let orig = ch == "O"
+    s.marks.push(Mark { r, fill: if orig { PAPER } else { chip_color(ch) }, edge: SOFT, border: if orig { 2.0 } else { 0.0 } })
+    s.label(r, ch, badge_size(ch) - s.extra, if orig { INK } else { PAPER })
+}
+// Each action stays beside its explanation, even if the words need a second line.
+fn Sheet.offer(mut s: Sheet, mut c: ui.Canvas, title: str, detail: str, a: Press, button: str, solid: bool) {
+    if s.keys_only { return s.target(ui.Rect {}, a) }
+    let w = if s.step >= 48.0 { 144.0f32 } else { 132.0f32 }
+    let room = s.w - w - 8.0
+    let bold = style(14.0, INK, true)
+    let dim = style(13.0, SOFT, false)
+    let h = c.measure(plain_line(title), ui.TextStyle { size: bold.size + s.extra, ..bold }, room).1
+    if !detail.is_empty() { h += c.measure(plain_line(detail), ui.TextStyle { size: dim.size + s.extra, ..dim }, room).1 }
+    let row = std.f32.max(s.step, h) + if s.short { 2.0 } else { 8.0 }
+    let y = s.y + (row - h) * 0.5
+    let top = s.line(mut c, title, 0.0, y, room, bold)
+    let _ = s.line(mut c, detail, 0.0, y + top, room, dim)
+    s.button(ui.rect(s.w - w, s.y + (row - s.step) * 0.5, w, s.step), a, button, solid)
+    s.y += row
+}
+fn Sheet.head(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel) {
+    let sub = o.comment || o.adjust || o.receipt || o.reveal
+    let h = std.f32.max(36.0, s.step)
+    if sub {
+        let r = ui.rect(0.0, 0.0, 58.0, h)
+        s.label(r, "‹ Back", 14.0, INK)
+        s.target(r, .Back)
+    }
+    let key = !o.mobile() && !o.controller && o.keys.panel != 0 && !o.typing()
+    let kw = if key && !s.keys_only { std.f32.max(21.0, c.measure(keycap(o.keys.panel), style(12.0, INK, true), 0.0).0 + 8.0) } else { 21.0f32 }
+    let close_w = if o.mobile() { 52.0f32 } else { kw + 49.0 }
+    let close = ui.rect(s.w - close_w, 0.0, close_w, h)
+    let cap = if o.controller && !sub { "Close  ${ui.pad_name(o.back)}" } else { "Close" }
+    s.label(ui.Rect { w: if key { 44.0 } else { close.w }, ..close }, cap, 14.0, INK)
+    s.target(close, .Panel)
+    if s.keys_only { return }
+    if key {
+        let k = ui.rect(close.right() - kw, close.cy() - 10.0, kw, 20.0)
+        s.marks.push(Mark { r: k, edge: EDGE, border: 1.0 })
+        s.label(k, keycap(o.keys.panel), 12.0, INK)
+    }
+    if sub {
+        let title = if o.comment { COMMENT } else if o.adjust { ADJUST } else if o.receipt { "Your answer" } else { "Your pick" }
+        s.label(ui.rect(70.0, 0.0, s.w - 140.0, h), title, 16.0, INK)
+        s.y = h
+    } else {
+        let title = if p.blind { "Try each version. Pick your favourite to see its name." } else if p.ask.is_empty() { "Blood Types" } else { p.ask.clone() }
+        let six = s.short && p.slots.len() == 6
+        let text = s.line(mut c, title, 0.0, if six { 4.0 } else { 7.0 }, close.x - 8.0, style(13.0, SOFT, false))
+        s.y = std.f32.max(h, text + if six { 2.0 } else if o.touch && !o.upright { 8.0 } else { 12.0 })
+    }
+}
+// A mystery can be the player's mix even while the last version they switched to has a different name.
+fn Panel.picked(p: Panel) -> str {
+    for v in p.reveal { if v.on { return v.name.clone() } }
+    p.title.clone()
+}
+fn Overlay.field(o: Overlay, mut c: ui.Canvas, r: ui.Rect) {
+    let font = style(15.0, PAPER, false)
+    let x = r.x + 9.0
+    let y = r.cy() - 10.0
+    let at = o.note.floor_char_boundary(std.num.min(o.caret, o.note.len()))
+    let w = c.measure(plain_line(o.note[0..at].clone()), font, 0.0).0
+    let left = x - std.f32.max(w - r.w + 20.0, 0.0)
+    c.clip_to(ui.rect(x - 2.0, r.y, r.w - 14.0, r.h), 0.0)
+    if o.note.is_empty() {
+        let sample = if o.round.is_empty() { "Hits feel weak" } else { "Heavier, less shake" }
+        c.text(sample, x, y, style(14.0, 0x596467, false), 0.0)
+    } else { c.text(plain_line(o.note), left, y, font, 0.0) }
+    if o.typing() { box_at(mut c, ui.rect(left + w - 1.0, y, 1.5, 20.0), PAPER, PAPER, 0.0) }
+    c.unclip()
+}
+fn Overlay.target(mut o: Overlay, r: ui.Rect, a: Press) {
+    let k = o.scale
+    o.targets.push(Target { at: ui.rect(o.bounds.x + r.x * k, o.bounds.y + r.y * k, r.w * k, r.h * k), press: a })
+}
+fn Overlay.paint(mut o: Overlay, mut c: ui.Canvas, sheet: Sheet, y: f32, clip: ui.Rect) {
+    c.clip_to(clip, 0.0)
+    for m in sheet.marks {
+        let r = m.r.shift(14.0, y)
+        if r.bottom() < clip.y || r.y > clip.bottom() { continue }
+        if m.outline { c.rect(r, ui.Paint { fill: ui.CLEAR, border: 1.0, border_color: ui.WHITE }) }
+        else if m.fold != 0.0 {
+            let color = ui.rgb(SOFT)
+            for x in [-5.0f32, 5.0f32] { c.line(r.cx() + x, r.cy() - m.fold, r.cx(), r.cy() + m.fold, 2.0, color, color) }
+        }
+        else if m.text.is_empty() { box_at(mut c, r, m.fill, m.edge, m.border) }
+        else if m.font.align is .Center { centered(mut c, r, m.text, m.font) }
+        else { c.text(m.text, r.x, r.y, m.font, r.w) }
+    }
+    for h in sheet.hits {
+        let r = h.at.shift(14.0, y).cut(clip)
+        if h.press == .Note && (!o.mobile() || o.comment || o.round.is_empty()) { o.field(mut c, r) }
+        if r.h > 0.0 && r.w > 0.0 { o.target(r, h.press) }
+    }
+    c.unclip()
+}
+fn Overlay.begin_box(mut o: Overlay, mut c: ui.Canvas, r: ui.Rect) {
+    let k = o.scale
+    o.bounds = ui.rect(r.x * k, r.y * k, r.w * k, r.h * k)
+    c.push(o.bounds.x, o.bounds.y, k, 1.0)
+    let edge = ui.rect(0.0, 0.0, r.w, r.h)
+    box_at(mut c, edge.inset(-1.0), 0, 0, 0.0)
+    box_at(mut c, edge, PAPER, 0x6b7679, 1.0)
+}
+fn Overlay.full(mut o: Overlay, mut c: ui.Canvas, p: Panel, width: f32, height: f32, phone: bool) {
+    let w = if phone { std.f32.min(width, 430.0) } else { 392.0f32 }
+    let focus = if o.captured && (!o.touch || o.navigating) { o.focus } else { Press.Idle }
+    let short = o.touch && !phone && height < 560.0 && p.slots.len() > 3
+    let head = Sheet { short, w: w - 28.0, step: if o.touch || phone { 48.0 } else { 32.0 }, extra: if phone { 1.0 } else { 0.0 }, focus, hot: o.hot }
+    let body = head.clone()
+    let foot = head.clone()
+    head.head(mut c, o, p)
+    body.contents(mut c, o, p)
+    foot.answers(mut c, o, p)
+    let top = head.y + 6.0
+    // Six full rows leave little room for margins beside the fight.
+    let six = short && p.slots.len() == 6 && !o.adjust && !o.comment && !o.reveal && !o.receipt
+    let margin = if six { 1.0f32 } else if o.touch { 6.0f32 } else { 10.0f32 }
+    let bottom = if six { 3.0f32 } else { 8.0f32 }
+    let max_h = if phone { (height + ui.phone_insets(c.w, c.h).top + ui.phone_insets(c.w, c.h).bottom) * 0.77 } else { height - 2.0 * margin }
+    let room = std.f32.min(body.y + 6.0, std.f32.max(max_h - top - foot.y - bottom, 48.0))
+    let h = top + room + foot.y + bottom
+    let x = if phone { (width - w) * 0.5 } else { width - w - 16.0 }
+    let inset = ui.phone_insets(c.w, c.h).top
+    let y = if o.comment { inset } else if phone { height - h + inset } else { margin }
+    o.begin_box(mut c, ui.rect(x, y, w, h))
+    o.paint(mut c, head, 3.0, ui.rect(2.0, 0.0, w - 4.0, top))
+    if o.follow || !o.by_hand && (o.room != room || o.content != body.y) {
+        o.by_hand = false
+        for hit in body.hits {
+            if hit.press != o.focus { continue }
+            let start = hit.at.y - 3.0
+            let end = hit.at.bottom() + 3.0
+            if hit.press == .Marks || hit.press == .Source {
+                for other in body.hits {
+                    if other.press == .Part(o.part) { start = other.at.y - 3.0 }
+                    if other.press == .Source || other.press == .Undo { end = other.at.bottom() + 4.0 }
+                }
+                if end - start > room { start = hit.at.y - 3.0; end = hit.at.bottom() + 3.0 }
+            }
+            if start < o.scroll { o.scroll = start }
+            if end > o.scroll + room { o.scroll = end - room }
+        }
+        o.follow = false
+    }
+    o.room = room
+    o.content = body.y
+    let excess = body.y + 6.0 - room
+    o.scroll = o.scroll.clamp(0.0, std.f32.max(0.0, excess))
+    o.paint(mut c, body, top + 3.0 - o.scroll, ui.rect(2.0, top, w - 4.0, room))
+    if excess > 0.0 {
+        let bar = room * room / (body.y + 6.0)
+        box_at(mut c, ui.rect(w - 7.0, top + o.scroll / excess * (room - bar), 4.0, bar), EDGE, EDGE, 0.0)
+    }
+    o.paint(mut c, foot, top + room, ui.rect(2.0, top + room, w - 4.0, foot.y + bottom))
+    c.pop()
+}
+
+fn Overlay.strip(mut o: Overlay, mut c: ui.Canvas, p: Panel, width: f32, phone: bool) {
+    let w = std.f32.min(width - 20.0, 350.0)
+    let touch = phone || o.touch
+    let row = if touch { 48.0f32 } else { 39.0f32 }
+    let empty = o.round.is_empty()
+    let ch = if p.blind { "?" } else { p.badge.clone() }
+    let name = if p.blind { p.version() } else if empty { "Blood Types" } else if p.mix() { "Your mix" } else { p.title.clone() }
+    let status = if p.blind { "" } else { o.status(p) }
+    let hint = if empty { "say what feels wrong" } else if p.blind { "pick this one" } else { "adjust or choose" }
+    let reload = o.web && p.reload && o.note.is_empty() && o.refused_note.is_empty()
+    let keys = if reload {
+        if touch || o.keys.next == 0 { "Tap > to reload" } else if o.controller && o.keys.view != ui.PAD_NONE { "Hold ${ui.pad_name(o.keys.view)}   Right to reload" } else { "${keycap(o.keys.next)}   reload" }
+    } else if touch || o.controller && o.keys.view == ui.PAD_NONE || o.keys.panel == 0 || o.keys.prev == 0 || o.keys.next == 0 { "Tap to $hint" } else if o.controller { "Hold ${ui.pad_name(o.keys.view)}   Left / Right to switch   Down to open" }
+        else if empty { "${keycap(o.keys.panel)}  $hint" } else { "${keycap(o.keys.prev)}  ${keycap(o.keys.next)}   switch       ${keycap(o.keys.panel)}   $hint" }
+    let text = o.strip_text(p, touch)
+    let font = style(14.0, INK, false)
+    let more = if text.is_empty() { 0.0f32 } else { c.measure(plain_line(text), font, w - 24.0).1 + 7.0 }
+    let h = row + more + 28.0
+    o.begin_box(mut c, ui.rect(width - w - if phone { 10.0 } else { 16.0 }, if phone { 10.0 + ui.phone_insets(c.w, c.h).top } else { 16.0 }, w, h))
+    let left = if empty { 0.0f32 } else { row }
+    let right = if empty && !(p.reload && o.web) { 0.0f32 } else { row }
+    if left > 0.0 {
+        let r = ui.rect(0.0, 0.0, left, row)
+        middle(mut c, r, "<", 19.0, INK)
+        o.target(r, .Prev)
+        box_at(mut c, ui.rect(left, 1.0, 1.0, row), LINE, LINE, 0.0)
+    }
+    if right > 0.0 {
+        let r = ui.rect(w - right, 0.0, right, row)
+        let hot = p.fresh || p.reload && o.web
+        if hot { box_at(mut c, r, INK, INK, 0.0) }
+        middle(mut c, r, ">", 19.0, if hot { PAPER } else { INK })
+        o.target(r, .Next)
+        box_at(mut c, ui.rect(r.x, 1.0, 1.0, row), LINE, LINE, 0.0)
+    }
+    let x = left + 9.0
+    if !ch.is_empty() {
+        chip(mut c, ui.rect(x, row * 0.5 - 12.0, 24.0, 24.0), ch)
+        x += 32.0
+    }
+    let stat = style(12.0, SOFT, true)
+    let sw = if status.is_empty() { 0.0f32 } else { c.measure(status, stat, 0.0).0 + 9.0 }
+    let end = w - right - 8.0
+    let title = style(16.0, INK, true)
+    let short = fit(mut c, name, title, end - x - sw)
+    c.text(short, x, row * 0.5 - 10.0, title, 0.0)
+    if sw > 0.0 { c.text(status, end - sw + 9.0, row * 0.5 - 8.0, stat, 0.0) }
+    box_at(mut c, ui.rect(1.0, row, w - 2.0, 1.0), LINE, LINE, 0.0)
+    if more > 0.0 { c.text(plain_line(text), 12.0, row + 6.0, font, w - 24.0) }
+    let y = h - 24.0
+    if reload || touch || o.controller || w < 330.0 || o.keys.panel == 0 || o.keys.next == 0 || o.keys.prev == 0 ||
+        keycap(o.keys.next).len() + keycap(o.keys.prev).len() + keycap(o.keys.panel).len() > 10 {
+        middle(mut c, ui.rect(8.0, h - 28.0, w - 16.0, 28.0), keys, 13.0, SOFT)
+    } else {
+        let nx = 13.0f32
+        let small = style(13.0, SOFT, false)
+        if !empty {
+            nx = shortcut(mut c, nx, y, o.keys.prev)
+            nx = shortcut(mut c, nx, y, o.keys.next)
+            c.text("switch", nx, y + 1.0, small, 0.0)
+            nx += 66.0
+        }
+        nx = shortcut(mut c, nx, y, o.keys.panel)
+        c.text(hint, nx, y + 1.0, small, 0.0)
+    }
+    o.target(ui.rect(0.0, 0.0, w, h), .Panel)
+    c.pop()
+}
+/// Last on the game's canvas, after Ui.finish. Leaves the centre of a wide screen free.
+pub fn Overlay.draw(mut o: Overlay, mut c: ui.Canvas, t: BloodTypes) {
+    o.targets.clear()
+    if c.w < 1.0 || c.h < 1.0 { return }
+    let phone = c.w < c.h
+    o.scale = ui.scale_for(c.w, c.h, o.touch || phone)
+    let safe = ui.phone_insets(c.w, c.h)
+    let (w, h) = (c.w / o.scale, c.h / o.scale - safe.top - safe.bottom)
+    let p = t.panel()
+    if o.upright != phone { o.upright = phone; o.device(p) }
+    if o.open { o.full(mut c, p, w, h, phone) }
+    else { o.strip(mut c, p, w, phone) }
+}

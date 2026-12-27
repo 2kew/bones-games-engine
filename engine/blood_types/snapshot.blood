@@ -1,0 +1,194 @@
+namespace blood_types
+
+/// A type outside the comparison. An empty twin means all four places were full.
+pub struct LeftOut { pub name: str, pub twin: str }
+
+pub struct Slot {
+    pub ch: str
+    pub badge: str = ""
+    pub name: str
+    pub say: str = ""
+    pub on: bool
+    pub seconds: f32 = 0.0
+}
+pub struct Row {
+    pub ch: str
+    pub value: str
+    pub name: str
+    pub term: str
+    pub notice: str
+    pub source: str
+    pub kept: bool
+    pub amount: f32
+    pub can_keep: bool
+    pub less: bool
+    pub more: bool
+    /// Words for turn(−1) and turn(+1). Original keeps the words for parts set aside.
+    pub low: str = ""
+    pub high: str = ""
+    /// Mark from the left, 0 to 4. A split part has numbers going both ways.
+    pub at: u64 = 2
+    pub can_low: bool = false
+    pub can_high: bool = false
+    pub split: bool = false
+}
+
+fn Row.buttons(mut row: Row, m: Marks, step: u64, dials: [Dial]) {
+    if !m.rises && !m.falls { return }
+    row.split = m.rises && m.falls
+    row.at = if m.reversed() { 4 - step } else { step }
+    row.can_low = m.next(step, -1).is_some()
+    row.can_high = m.next(step, 1).is_some()
+    if !row.split && m.words is .Some(i) {
+        row.low = dials[i].lower.clone()
+        row.high = dials[i].higher.clone()
+    } else if m.ms && !row.split { row.low = "shorter"; row.high = "longer" }
+    else { row.low = "less"; row.high = "more" }
+}
+
+/// A snapshot for drawing. Slot and row indices go straight to go, take, keep, turn and nudge.
+pub struct Panel {
+    /// Up to three sources in type order. Blank while blind or holding an earlier round.
+    pub badge: str = ""
+    pub ask: str = ""
+    pub title: str = ""
+    pub notice: str = ""
+    pub reason: str = ""
+    pub sent: str = ""
+    pub slots: Vec<Slot> = []
+    pub parts: Vec<Row> = []
+    pub blind: bool = false
+    pub revealed: bool = false
+    pub fresh: bool = false
+    pub restart_base: bool = false
+    pub reveal: Vec<Slot> = []
+    pub left_out: Vec<LeftOut> = []
+    pub freed: u64 = 0
+    pub held: bool = false
+    pub original: bool = false
+    pub reload: bool = false
+    pub replay: bool = false
+    pub can_use: bool = false
+    pub can_none: bool = false
+    pub can_more: bool = false
+    pub can_blind: bool = false
+    pub delivered: bool = false
+    pub read: bool = false
+}
+
+fn letter(i: u64) -> str { ["A", "B", "C", "D", "O", "Y", ""][i].clone() }
+
+// A version can leave whole parts to the base. Compare their sources too,
+// even when all the parts that version sets have been kept from elsewhere.
+fn BloodTypes.badge(t: BloodTypes) -> str {
+    if !t.held.is_empty() { return "" }
+    if t.current == ORIGINAL { return "O" }
+    let parts = t.round.parts.len()
+    // Prefer the current version if two have the same sources.
+    for n in 0..t.round.versions.len() + 1 {
+        let slot = if n == 0 { t.current } else { n - 1 }
+        if n > 0 && slot == t.current { continue }
+        let same = for i in 0..parts {
+            if t.source(i) != t.round.source(i, slot) { break false }
+        } else { true }
+        if same { return letter(slot) }
+    }
+    let used: [bool; 6] = [false; 6]
+    used[t.current] = true
+    for i in 0..parts {
+        let from = t.source(i)
+        if from != t.round.source(i, t.current) { used[from] = true }
+    }
+    let letters = ""
+    for i in 0..used.len() {
+        // Leave a place for the version in play.
+        if i < t.current && letters.len() == 2 { continue }
+        if used[i] { letters.push(letter(i)) }
+        if letters.len() == 3 { break }
+    }
+    letters
+}
+
+// A receipt describes the answer, including any keeps set aside while playing Original.
+fn BloodTypes.receipt(t: BloodTypes, part: u64, values: [Reading]) -> str {
+    let pieces: Vec<str> = []
+    for k in t.round.tracks {
+        if k.part != part { continue }
+        let d = t.dials[k.dial]
+        let v = values[k.dial]
+        if v.same(d.original) { continue }
+        let value = if d.kind == "choice" || d.kind == "color" { d.label(v) } else { d.json(v) }
+        if d.kind == "number" {
+            if value.ends_with(".0") { value = value[0..value.len() - 2].clone() }
+            if d.name.ends_with("_ms") { value.push(" ms") }
+        }
+        pieces.push(value)
+    }
+    if pieces.is_empty() { "As it was" } else { std.text.join(pieces, ", ") }
+}
+
+/// While blind, even the time spent playing a version could give it away.
+pub fn BloodTypes.panel(t: BloodTypes) -> Panel {
+    let out = Panel { replay: t.moment, sent: t.sent.clone(), delivered: t.seq > 0, read: t.seq > 0 && t.read_to >= t.seq }
+    if !t.order.is_empty() {
+        out.blind = true
+        out.left_out = [LeftOut { name: x.name.clone(), twin: x.twin.clone() } for x in t.omitted]
+        for i in 0..t.order.len() {
+            let name = "Version ${i + 1}"
+            if t.at == i { out.title = name.clone() }
+            out.slots.push(Slot { ch: "${i + 1}", name, on: t.at == i })
+        }
+        return out
+    }
+    out.can_more = true
+    out.reason = t.reason.clone()
+    out.reload = !t.needs_restart.is_empty()
+    out.restart_base = out.reload && t.pending.based
+    if out.reload {
+        out.notice = "New versions are ready. They need a reload."
+        if t.pending.based { out.notice.push(" You come back to your own mix.") }
+    } else if !t.round_id.is_empty() && t.fresh { out.notice = "New versions are ready" }
+    if t.round_id.is_empty() { return out }
+    out.fresh = t.fresh
+    if t.revealed {
+        out.freed = t.freed
+        for i in 0..t.revealed_order.len() {
+            let slot = t.revealed_order[i]
+            let badge = if slot == MIX { t.revealed_badge.clone() } else { "" }
+            out.reveal.push(Slot { ch: "${i + 1}", name: t.round.name(slot), badge, on: t.at == i })
+        }
+    }
+    out.held = !t.held.is_empty()
+    out.original = !out.held && t.current == ORIGINAL
+    out.can_use = !out.original
+    out.can_none = true
+    let tried = 0u64
+    for i in 0..t.round.versions.len() { if t.seconds[i] >= 2.0 { tried += 1 } }
+    out.can_blind = tried >= std.num.min(2u64, t.round.versions.len())
+    out.ask = t.round.ask.clone()
+    out.revealed = t.revealed
+    out.badge = t.badge()
+    out.title = "Your mix"
+    let answer = t.values(MIX, true)
+    let turned = t.round.parts.any({ p => p.kept && p.step != 2 })
+    for i in 0..t.round.count() {
+        let slot = t.round.slot(i)
+        // A turn can change the values without changing a single source letter.
+        if !out.held && out.badge == letter(slot) && (out.original || !turned || same_values(answer, t.values(slot, false))) {
+            out.title = t.round.name(slot)
+        }
+        let say = if slot < ORIGINAL { t.round.versions[slot].say.clone() } else { "" }
+        out.slots.push(Slot { ch: letter(slot), name: t.round.name(slot), say, on: !out.held && t.current == slot, seconds: t.seconds[slot].to_f32() })
+    }
+    for i in 0..t.round.parts.len() {
+        let scale = t.can_scale(i)
+        let from = if out.held { MIX } else { t.source(i) }
+        let source = t.round.name(from)
+        let p = t.round.parts[i]
+        let row = Row { ch: letter(from), value: t.receipt(i, answer), name: p.name.clone(), term: p.term.clone(), notice: p.notice.clone(), source, kept: p.kept,
+            amount: AMOUNTS[p.step].to_f32(), can_keep: t.can_keep(i), less: scale && p.step > 0, more: scale && p.step < 4 }
+        row.buttons(t.marks(i), p.step, t.dials)
+        out.parts.push(row)
+    }
+    out
+}

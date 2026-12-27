@@ -1,0 +1,698 @@
+namespace blood_types
+
+/// Physical keys (USB HID), and the pad button to hold with the cross. Use 0 for an unbound key and ui.PAD_NONE for an unbound button.
+@derive(Copy) pub struct Keys {
+    pub next: u32 = 48
+    pub prev: u32 = 47
+    pub panel: u32 = 49
+    pub replay: u32 = app.KEY_BACKSPACE
+    pub view: u32 = ui.PAD_BACK
+}
+
+@derive(Copy, Eq) enum Press {
+    Idle, Panel, Next, Prev, Go(u64), Replay, Blind, Pick, Stop, Note, Send, Use, None, Restart,
+    Back, Adjust, Part(u64), Marks, Less, More, Values, Source, Take(u64), Undo
+}
+@derive(Copy) struct HeldKey { code: u32, text: u32 = 0 }
+@derive(Copy) struct Target { at: ui.Rect, press: Press }
+
+/// Give the game only 'game' and 'pad', even on the frame the panel closes.
+pub struct Overlay {
+    pub keys: Keys = Keys {}
+    pub game: app.Input
+    pub pad: ui.Pad
+    /// Set false in a hidden window so its time does not count.
+    pub visible: bool = true
+    /// The game has caught the pointer for mouse look.
+    pub caught: bool = false
+    /// The game is editing its own text.
+    pub game_typing: bool = false
+    web: bool = false
+    scale: f32 = 1.0
+    pub open: bool = false
+    pub captured: bool = false
+    /// One frame each. Replay calls the game's moment. Restart requests a reload where supported.
+    pub replay: bool = false
+    pub restart: bool = false
+    /// When nonempty send this and 'note' together, then call 'answered' with whether they were queued.
+    pub action: str = ""
+    pub note: str = ""
+    later: Vec<u32> = []
+    focus: Press = Press.Idle
+    hot: Press = Press.Idle
+    targets: Vec<Target> = []
+    bounds: ui.Rect = ui.Rect {}
+    finger: Option<u32> = Option.None
+    fingers: Vec<u32> = []
+    start_press: Press = Press.Idle
+    start_y: f32 = 0.0
+    start_scroll: f32 = 0.0
+    drag: bool = false
+    scroll: f32 = 0.0
+    by_hand: bool = false
+    follow: bool = false
+    room: f32 = 0.0
+    content: f32 = 0.0
+    pub touch: bool = false
+    controller: bool = false
+    navigating: bool = false
+    back: u32 = ui.PAD_B
+    failed: bool = false
+    caret: u64 = 0
+    // Keys pressed outside the note can keep producing text without another key event.
+    before: Vec<HeldKey> = []
+    eaten: Vec<bool>
+    buttons: Vec<bool>
+    clicks: Vec<bool>
+    erase: f32 = 0.0
+    pending: u64 = 0
+    refusal: str = ""
+    refused_note: str = ""
+    round: str = ""
+    reason: str = ""
+    waiting: str = ""
+    receipt: bool = false
+    reveal: bool = false
+    adjust: bool = false
+    part: u64 = 6
+    folded: bool = false
+    values: bool = false
+    source: u64 = 0
+    missing: str = ""
+    omitted: str = ""
+    editing: bool = false
+    comment: bool = false
+    upright: bool = false
+    age: f32 = 0.0
+    card: f32 = 0.0
+    seed: u32 = 1
+}
+pub fn Overlay.new() -> Overlay {
+    Overlay { web: std.os.target() is .Wasm, clicks: Vec.filled(8, false), game: app.Input.new(), pad: ui.Pad.new(), eaten: Vec.filled(512, false), buttons: Vec.filled(17, false) }
+}
+pub fn Overlay.typing(o: Overlay) -> bool { o.captured && o.editing }
+fn Overlay.mobile(o: Overlay) -> bool { (o.touch || o.upright) && !o.controller }
+fn Overlay.close(mut o: Overlay) {
+    o.captured = false
+    o.open = false
+    o.receipt = false
+    o.comment = false
+    o.editing = false
+    o.hot = .Idle
+    o.targets.clear()
+}
+fn Overlay.select(mut o: Overlay, a: Press) {
+    if a != .Note { o.editing = false }
+    o.focus = a
+    o.follow = true
+}
+/// Recover a refused note without replacing a new draft.
+pub fn Overlay.restore_note(mut o: Overlay, text: str) {
+    if text.is_empty() { return }
+    if o.note.is_empty() {
+        o.note = text.clone()
+        o.caret = o.note.len()
+        if text == o.refused_note { o.refused_note = "" }
+    } else if o.note != text { o.refused_note = text.clone() }
+}
+/// After the poll, before input. Refusals arrive once, sometimes after a new note has started.
+pub fn Overlay.delivery(mut o: Overlay, pending: u64, _seq: u64, refused: str, reason: str) {
+    o.pending = pending
+    if !refused.is_empty() {
+        o.refusal = if reason.is_empty() { "Check the answer and try again." } else { reason.clone() }
+        if o.receipt { if o.controller { o.select(.Send) } else { o.write() }; o.targets.clear() }
+        o.receipt = false
+        o.scroll = 0.0
+        o.card = 9.0
+        let v = std.json.Value.parse(refused) catch { std.json.Bad { .. } => return }
+        if v.get_view("note") is .Some(note) { o.restore_note(note.as_str() ?? "") }
+    }
+}
+fn Overlay.disconnected(o: Overlay, p: Panel) -> bool {
+    o.age >= 5.0 && (o.pending > 0 || !p.sent.is_empty() && !p.delivered) && o.refusal.is_empty()
+}
+fn Overlay.move_by(mut o: Overlay, p: Panel, by: i32) {
+    let all = o.stops(p)
+    for n in 0..all.len() {
+        if all[n] == o.focus {
+            o.select(all[(n + if by < 0 { all.len() - 1 } else { 1 }) % all.len()])
+            return
+        }
+    }
+    o.select(all[0])
+}
+fn Panel.playing(p: Panel) -> Press {
+    if p.slots.is_empty() { return .Note }
+    if !p.fresh {
+        for n in 0..p.slots.len() { if p.slots[n].on { return .Go(n) } }
+    }
+    .Go(0)
+}
+fn Overlay.home(mut o: Overlay, p: Panel) {
+    o.adjust = false
+    o.receipt = false
+    o.reveal = false
+    o.comment = false
+    o.editing = false
+    o.scroll = 0.0
+    o.targets.clear()
+    o.select(p.playing())
+    if p.slots.is_empty() {
+        if o.controller { o.select(.Panel) } else { o.write() }
+    }
+}
+fn Overlay.write(mut o: Overlay) {
+    o.select(.Note)
+    o.editing = true
+    o.caret = o.note.len()
+    if o.mobile() { o.comment = true; o.scroll = 0.0 }
+}
+fn Overlay.back_up(mut o: Overlay, p: Panel) {
+    if o.editing {
+        o.editing = false
+        o.comment = false
+        o.select(if !o.controller { .Note } else if p.slots.is_empty() { .Panel } else { .Send })
+    } else if o.adjust || o.reveal || o.receipt || o.comment { o.home(p) }
+    else { o.close() }
+}
+fn Overlay.open_part(mut o: Overlay, p: Panel, n: u64) {
+    if p.held || n >= p.parts.len() { return }
+    o.adjust = true
+    o.folded = false
+    o.part = n
+    o.missing = ""
+    let r = p.parts[n]
+    o.source = 0
+    for i in 0..p.slots.len() { if p.slots[i].ch == r.ch { o.source = i } }
+    o.select(if !r.can_keep { .Part(n) } else if r.low.is_empty() || p.original { .Source } else { .Marks })
+}
+fn Overlay.parts(mut o: Overlay, p: Panel) {
+    let n = o.part
+    if n >= p.parts.len() {
+        n = 0
+        for i in 0..p.parts.len() { if !p.parts[i].low.is_empty() { n = i; break } }
+    }
+    o.open_part(p, n)
+}
+/// Open, or give a panel left on screen the keyboard again.
+pub fn Overlay.show(mut o: Overlay, t: BloodTypes) {
+    let p = t.panel()
+    o.arrival(t, p)
+    o.open = true
+    o.captured = true
+    o.card = 0.0
+    o.scroll = 0.0
+    o.targets.clear()
+    if o.adjust && !p.blind && !p.held { o.parts(p) }
+    else if o.reveal && p.revealed { o.select(if p.can_use { .Use } else { .None }) }
+    else { o.home(p) }
+}
+/// Leave a failed answer in the field so the player can try again.
+pub fn Overlay.answered(mut o: Overlay, queued: bool) {
+    if o.action.is_empty() { return }
+    let more = o.action == "more"
+    o.action = ""
+    o.failed = !queued
+    if queued { o.note = ""; o.caret = 0 }
+    let later = std.mem.take(mut o.later)
+    for c in later { o.letter(c) }
+    if !queued { return }
+    o.refusal = ""
+    o.recover_note()
+    o.age = 0.0
+    o.reveal = false
+    o.adjust = false
+    o.comment = false
+    if more { o.close() } else {
+        o.receipt = true
+        o.scroll = 0.0
+        o.select(.Replay)
+        o.targets.clear()
+    }
+}
+// Keep a newer draft separate, including letters typed while the answer was queued.
+fn Overlay.recover_note(mut o: Overlay) {
+    if o.note.is_empty() && !o.refused_note.is_empty() {
+        o.note = std.mem.take(mut o.refused_note)
+        o.caret = o.note.len()
+    }
+}
+fn Overlay.change(mut o: Overlay, p: Panel) {
+    o.failed = false
+    o.card = 3.6
+    o.missing = ""
+    if !o.open { o.reveal = false; return }
+    if o.adjust {
+        if !o.folded { o.parts(p) }
+    } else { o.home(p) }
+}
+fn Overlay.act(mut o: Overlay, mut t: BloodTypes, p: Panel, a: Press) {
+    if !o.action.is_empty() { return }
+    match a {
+        .Idle | .Marks => return,
+        .Panel => { if o.captured { o.close() } else { o.show(t) } },
+        .Back => o.back_up(p),
+        .Restart => {
+            if o.web && p.reload { o.recover_note(); o.restart = true; o.card = 9.0 }
+        },
+        .Next => {
+            if o.web && p.reload {
+                o.recover_note()
+                if !o.note.is_empty() {
+                    // With nothing to switch, return to the strip with the draft and reload hint.
+                    if p.slots.is_empty() { o.close() } else { t.step(1); o.change(t.panel()) }
+                }
+                o.restart = true
+                o.card = 9.0
+            } else { t.step(1); o.change(t.panel()) }
+        },
+        .Prev => { t.step(-1); o.change(t.panel()) },
+        .Go(n) => { t.go(n); o.change(t.panel()) },
+        .Replay => { o.replay = p.replay; o.close() },
+        .Blind => {
+            if p.can_blind {
+                t.blind(o.seed)
+                o.home(t.panel())
+                o.close()
+                o.card = 7.0
+            }
+        },
+        .Stop => { t.cancel_blind(); o.home(t.panel()) },
+        .Pick => {
+            o.omitted = p.omissions()
+            t.pick()
+            let now = t.panel()
+            o.reveal = now.revealed
+            o.scroll = 0.0
+            o.select(if now.can_use { .Use } else { .None })
+        },
+        .Note => { if !o.typing() { o.write() } },
+        .Send => {
+            if o.mobile() && !o.comment && !p.slots.is_empty() { return o.select(.Note) }
+            if p.can_more && (!o.round.is_empty() || !o.note.trim().is_empty()) { o.action = "more" }
+            else if !o.controller { o.write() }
+        },
+        .Use => { if p.can_use { o.action = "use" } },
+        .None => { if p.can_none && !p.can_use { o.action = "none" } },
+        .Adjust => o.parts(p),
+        .Part(n) => {
+            if n == o.part && !o.folded { o.folded = true; o.select(a) }
+            else { o.open_part(p, n) }
+        },
+        .Values => { o.values = !o.values; o.select(a) },
+        .Undo => {
+            if o.part < p.parts.len() && p.parts[o.part].kept { t.keep(o.part); o.open_part(t.panel(), o.part) }
+        },
+        .Less | .More => { t.turn(o.part, if a == .Less { -1 } else { 1 }); o.select(.Marks) },
+        .Source => return o.act(mut t, p, .Take(o.source)),
+        .Take(i) => {
+            if o.part < p.parts.len() && i < p.slots.len() {
+                t.take(o.part, i)
+                o.source = i
+                let ch = p.slots[i].ch
+                o.missing = if ch != t.panel().parts[o.part].ch { ch.clone() } else { "" }
+                o.select(.Source)
+            }
+        }
+    }
+    if o.captured && o.action.is_empty() {
+        let all = o.stops(t.panel())
+        if !all.contains(o.focus) { o.select(all[0]) }
+    }
+}
+fn Overlay.command(o: Overlay, k: u32, p: Panel) -> Press {
+    if k == 0 { return .Idle }
+    if k == o.keys.panel { return .Panel }
+    if k == o.keys.prev { return .Prev }
+    if k == o.keys.next { return .Next }
+    if k == o.keys.replay && (o.captured || p.replay && !o.round.is_empty()) { return .Replay }
+    .Idle
+}
+fn Overlay.edit(mut o: Overlay, k: u32) {
+    let a = o.caret
+    let b = o.note.len()
+    let left = if a > 0 { o.note.floor_char_boundary(a - 1) } else { 0 }
+    let right = if a < b { a + std.text.decode_char(o.note, a).len } else { b }
+    if k == app.KEY_BACKSPACE { o.note = "${o.note[0..left]}${o.note[a..b]}"; o.caret = left }
+    if k == 76 { o.note = "${o.note[0..a]}${o.note[right..b]}" }
+    if k == app.KEY_LEFT { o.caret = left }
+    if k == app.KEY_RIGHT { o.caret = right }
+    if k == 74 { o.caret = 0 }
+    if k == 77 { o.caret = b }
+}
+fn Overlay.letter(mut o: Overlay, c: u32) {
+    if c < 32 || c == 127 || c > 0x10ffff || c >= 0xd800 && c <= 0xdfff { return }
+    let n: u64 = 0
+    for letter in o.note.chars() { n += if letter > 65535 { 2 } else { 1 } }
+    if n + if c > 65535 { 2 } else { 1 } > 500 { return }
+    let s = o.note[0..o.caret].clone()
+    ui.push_char(mut s, c)
+    let tail = o.note[o.caret..o.note.len()].clone()
+    o.caret = s.len()
+    s.push(tail)
+    o.note = s
+}
+fn Overlay.arrow(mut o: Overlay, mut t: BloodTypes, p: Panel, by: i32) {
+    if o.focus == .Marks { o.act(mut t, p, if by < 0 { .Less } else { .More }) }
+    if o.focus == .Source && !p.slots.is_empty() {
+        let n = p.slots.len()
+        o.source = (o.source + if by < 0 { n - 1 } else { 1 }) % n
+        o.follow = true
+    }
+}
+fn Overlay.key(mut o: Overlay, mut t: BloodTypes, p: Panel, k: u32, shift: bool) {
+    if !o.action.is_empty() { return }
+    let enter = k == app.KEY_ENTER || k == 88
+    if o.captured && k == app.KEY_ESCAPE { return o.back_up(p) }
+    if o.typing() && k != app.KEY_TAB {
+        if enter { o.act(mut t, p, .Send) } else { o.edit(k) }
+        return
+    }
+    let a = o.command(k, p)
+    if a != .Idle { return o.act(mut t, p, a) }
+    if !o.captured { return }
+    if k == app.KEY_TAB || k == app.KEY_DOWN || k == app.KEY_UP {
+        return o.move_by(p, if k == app.KEY_UP || k == app.KEY_TAB && shift { -1 } else { 1 })
+    }
+    if !p.blind && k >= 4 && k <= 29 {
+        let take = o.adjust && !o.folded && o.part < p.parts.len() && p.parts[o.part].can_keep
+        for n in 0..p.slots.len() {
+            if p.slots[n].ch == ui.key_name(k) { return o.act(mut t, p, if take { .Take(n) } else { .Go(n) }) }
+        }
+    }
+    if k >= 30 && k <= 35 || k >= 89 && k <= 94 {
+        let n = (if k >= 89 { k - 89 } else { k - 30 }).to_u64()
+        if p.blind && n < p.slots.len() { o.act(mut t, p, .Go(n)) }
+        if !o.receipt && !o.reveal && !o.comment { o.open_part(p, n) }
+    }
+    if k == app.KEY_LEFT || k == app.KEY_RIGHT { o.arrow(mut t, p, if k == app.KEY_LEFT { -1 } else { 1 }) }
+    if enter || k == app.KEY_SPACE { o.act(mut t, p, o.focus.clone()) }
+}
+
+fn Overlay.at(o: Overlay, x: f32, y: f32) -> Press {
+    for h in o.targets { if h.at.has(x, y) { return h.press } }
+    .Idle
+}
+fn Overlay.point(mut o: Overlay, mut t: BloodTypes, x: f32, y: f32) {
+    if !o.action.is_empty() { return }
+    if !o.bounds.has(x, y) {
+        if o.touch { o.close() } else { o.captured = false }
+        return
+    }
+    let a = o.at(x, y)
+    if o.open && a == .Panel { return o.close() }
+    if o.open { o.captured = true }
+    let p = t.panel()
+    o.act(mut t, p, a)
+}
+// Only the cross belongs to View shortcuts. Other buttons keep working while View is down.
+fn Overlay.cross(mut o: Overlay, mut t: BloodTypes, p: Panel, pad: ui.Pad) {
+    let view = o.keys.view.to_u64()
+    if view < pad.down.len() && pad.down[view] {
+        for key in [ui.PAD_RIGHT, ui.PAD_LEFT, ui.PAD_DOWN, ui.PAD_UP] {
+            let k = key.to_u64()
+            if !pad.hit[k] || key == ui.PAD_UP && !o.captured && (!p.replay || o.round.is_empty()) { continue }
+            o.buttons[k] = true
+            o.buttons[view] = true
+            let a = if key == ui.PAD_RIGHT { Press.Next } else if key == ui.PAD_LEFT { Press.Prev } else if key == ui.PAD_DOWN { Press.Panel } else { Press.Replay }
+            return o.act(mut t, p, a)
+        }
+    }
+    if !o.captured || !o.action.is_empty() { return }
+    if pad.hit[pad.no.to_u64()] { return o.back_up(p) }
+    if o.editing { return }
+    if o.focus == .Note || o.focus == .Send && p.slots.is_empty() {
+        o.select(if p.slots.is_empty() { .Panel } else { .Send })
+        return
+    }
+    if pad.hit[ui.PAD_DOWN.to_u64()] { return o.move_by(p, 1) }
+    if pad.hit[ui.PAD_UP.to_u64()] { return o.move_by(p, -1) }
+    if pad.hit[ui.PAD_LEFT.to_u64()] { return o.arrow(mut t, p, -1) }
+    if pad.hit[ui.PAD_RIGHT.to_u64()] { return o.arrow(mut t, p, 1) }
+    if pad.hit[pad.yes.to_u64()] { o.act(mut t, p, o.focus.clone()) }
+}
+// A phone replaces the field and Ask with Comment. A pad replaces the field with a hint.
+fn Overlay.device(mut o: Overlay, p: Panel) {
+    if !o.open { return }
+    o.follow = true
+    if !o.mobile() || o.comment || p.slots.is_empty() { return }
+    if o.editing { o.comment = true }
+    else if o.focus == .Send { o.select(.Note) }
+}
+fn Overlay.arrival(mut o: Overlay, t: BloodTypes, p: Panel) {
+    if t.round_id != o.round {
+        o.round = t.round_id.clone()
+        o.refusal = ""
+        o.failed = false
+        o.part = 6
+        o.targets.clear()
+        o.hot = .Idle
+        o.reveal = false
+        if !o.typing() { o.home(p) }
+        o.card = if p.fresh { 9.0 } else { 0.0 }
+    }
+    if o.waiting != t.needs_restart || o.reason != p.reason {
+        o.follow = true
+        o.waiting = t.needs_restart.clone()
+        o.reason = p.reason.clone()
+        o.card = 9.0
+        if o.focus == .Restart && !p.reload { o.select(o.stops(p)[0]) }
+    }
+}
+// A change in the height of a message must not pull the reader back to the focused row.
+fn Overlay.scroll_to(mut o: Overlay, y: f32) {
+    o.scroll = y
+    o.by_hand = true
+    o.follow = false
+}
+// The first finger owns a tap or a scroll. Remember other swallowed fingers until each lifts.
+fn Overlay.finger_event(mut o: Overlay, mut t: BloodTypes, e: app.Event, owned: bool) -> bool {
+    if e.kind == app.EV_TOUCH_DOWN {
+        let changed = !o.touch || o.controller
+        o.controller = false
+        o.touch = true
+        if changed { o.device(t.panel()) }
+        o.navigating = false
+        // A new press can reuse a finger whose lift went to a game menu.
+        if o.finger == .Some(e.code) { o.finger = .None }
+        o.fingers = [id for id in o.fingers if id != e.code]
+        let inside = o.bounds.has(e.x, e.y)
+        if !inside && !owned && !o.open { return false }
+        o.fingers.push(e.code)
+        if o.finger.is_some() { return true }
+        if !inside {
+            if o.action.is_empty() { o.close() }
+            return true
+        }
+        o.finger = .Some(e.code)
+        o.start_press = o.at(e.x, e.y)
+        o.start_y = e.y
+        o.start_scroll = o.scroll
+        o.drag = false
+    }
+    if !o.fingers.contains(e.code) { return false }
+    if e.kind == app.EV_TOUCH_UP { o.fingers = [f for f in o.fingers if f != e.code] }
+    if o.finger == .Some(e.code) {
+        let dy = o.start_y - e.y
+        if dy.abs() > 8.0 * o.scale { o.drag = true }
+        if o.drag { o.scroll_to(o.start_scroll + dy / o.scale) }
+        if e.kind == app.EV_TOUCH_UP {
+            o.finger = .None
+            if !o.drag && o.start_press != .Idle && o.start_press == o.at(e.x, e.y) { o.point(mut t, e.x, e.y) }
+        }
+    }
+    true
+}
+// Send one release for each press that reached the game before capture.
+fn Overlay.release_game(o: Overlay, i: app.Input) -> app.Input {
+    let out = app.Input.new()
+    for k in 0..o.game.down.len() {
+        if o.game.down[k] { out.apply(app.Event { kind: app.EV_KEY_UP, code: k.to_u32() }) }
+    }
+    for k in 0..o.game.button.len() {
+        if o.game.button[k] { out.apply(app.Event { kind: app.EV_BUTTON_UP, code: k.to_u32(), x: i.mouse_x, y: i.mouse_y }) }
+    }
+    for f in o.game.touches { out.apply(app.Event { kind: app.EV_TOUCH_UP, code: f.id, x: f.x, y: f.y }) }
+    out.mouse_x = i.mouse_x
+    out.mouse_y = i.mouse_y
+    out
+}
+fn Overlay.blur(mut o: Overlay) {
+    o.before.clear()
+    o.fingers.clear()
+    o.finger = .None
+    o.erase = 0.0
+    o.hot = .Idle
+    for held in mut o.eaten { held = false }
+    for held in mut o.clicks { held = false }
+}
+// Text events have no key code. Match the printable USB key, including Shift.
+fn writes(k: u32, c: u32) -> bool {
+    if k >= 4 && k <= 29 { return c == k + 93 || c == k + 61 }
+    if k >= 89 && k <= 98 { return c == 48 + (k - 88) % 10 }
+    if k < 30 || k >= 40 && k < 44 || k > 56 { return false }
+    let n = (k - 30).to_u64()
+    c == "1234567890     -=[]\\#;'`,./".byte(n).to_u32() || c == "!@#$%^&*()     _+{}|~:\"~<>?".byte(n).to_u32()
+}
+/// Once per frame after the file poll, before game input, even during hitstop. The source devices stay intact.
+/// Set 'visible' false for a hidden window. Tell App.keyboard whether 'typing()' is true after this.
+pub fn Overlay.input(mut o: Overlay, mut t: BloodTypes, i: app.Input, pad: ui.Pad, dt: f32) {
+    o.caret = o.note.floor_char_boundary(std.num.min(o.caret, o.note.len()))
+    o.age += dt
+    o.card -= dt
+    o.replay = false
+    o.restart = false
+    o.seed = if o.seed == 0xffffffff { 1 } else { o.seed + 1 }
+    let start = t.panel()
+    o.arrival(t, start)
+    let owned = o.captured
+    if pad.hit.any({ x => x }) && (o.captured || !o.game_typing) {
+        if !o.controller { o.follow = true }
+        o.controller = true
+        o.navigating = true
+        o.back = pad.no
+        o.touch = false
+        o.hot = .Idle
+        o.cross(mut t, start, pad)
+    }
+    owned = owned || o.captured
+    let shift = i.held(225) || i.held(229)
+    let command = i.held(224) || i.held(228) || i.held(226) || i.held(230) || i.held(227) || i.held(231)
+    let out = o.game.clone()
+    out.clear_edges()
+    let moves = i.events.any({ e => e.kind == app.EV_MOUSE_MOVE })
+    // Keep a lift in this batch for finger_event, even though touches already omits it.
+    if !o.fingers.is_empty() {
+        o.fingers = [id for id in o.fingers if i.touches.any({ f => f.id == id }) || i.events.any({ e => e.kind == app.EV_TOUCH_UP && e.code == id })]
+        if o.finger is .Some(id) { if !o.fingers.contains(id) { o.finger = .None } }
+    }
+    let skip: u32 = 0
+    let pressed: u32 = 0
+    if o.caught { o.hot = .Idle }
+    // A phone may send several complete backspaces followed by text in one frame.
+    for e in i.events {
+        let k = e.code.to_u64()
+        if e.kind == app.EV_BLUR {
+            o.blur()
+            pressed = 0
+            skip = 0
+        }
+        if e.kind == app.EV_KEY_UP && k < 512 {
+            o.before = [key for key in o.before if key.code != e.code]
+            let taken = o.eaten[k]
+            o.eaten[k] = false
+            if e.code == app.KEY_BACKSPACE { o.erase = 0.0 }
+            if taken || owned { continue }
+        }
+        if e.kind == app.EV_KEY_DOWN && k < 512 {
+            let p = t.panel()
+            pressed = if e.code == app.KEY_BACKSPACE || e.code == app.KEY_ENTER || e.code == app.KEY_TAB { 0 } else { e.code }
+            // Only the last key pressed can repeat. The note cannot infer a character
+            // from the physical key on another keyboard layout.
+            if o.typing() {
+                if e.code != app.KEY_ENTER && e.code != 88 { o.before.clear() }
+            } else if !o.before.any({ key => key.code == e.code }) { o.before.push(HeldKey { code: e.code }) }
+            let bound = !command && !o.game_typing && o.command(e.code, p) != .Idle
+            skip = 0
+            if owned || bound || o.eaten[k] {
+                let writing = o.typing()
+                if !o.eaten[k] && !command && (o.captured || !owned) {
+                    if o.controller { o.controller = false; o.device(p) }
+                    o.navigating = true
+                    o.hot = .Idle
+                    o.key(mut t, p, e.code, shift)
+                    if writing && e.code == app.KEY_BACKSPACE { o.erase = 0.42 }
+                }
+                o.eaten[k] = true
+                if !writing || !o.typing() { skip = e.code }
+                owned = owned || o.captured
+                continue
+            }
+        }
+        if e.kind == app.EV_TEXT {
+            // Prefer the actual character on this keyboard when one followed the press.
+            if pressed != 0 {
+                for key in mut o.before { if key.code == pressed { key.text = e.code } }
+                pressed = 0
+            }
+            let shortcut = skip == app.KEY_ENTER || skip == 88 || writes(skip, e.code)
+            skip = 0
+            if shortcut || owned && !o.before.is_empty() { continue }
+            if !owned && o.before.any({ key => o.eaten[key.code.to_u64()] && (key.text == e.code || writes(key.code, e.code)) }) { continue }
+            if o.typing() {
+                if o.action.is_empty() { o.letter(e.code) }
+                else if o.later.len() < 500 { o.later.push(e.code) }
+            }
+            if owned { continue }
+        }
+        if owned && (e.kind == app.EV_COMPOSE || e.kind == app.EV_COMPOSE_TEXT) { continue }
+        if !o.caught && (e.kind == app.EV_MOUSE_MOVE || e.kind == app.EV_BUTTON_DOWN) {
+            if o.controller || o.touch { o.touch = false; o.controller = false; o.device(t.panel()) }
+            o.navigating = false
+            if e.kind == app.EV_MOUSE_MOVE { o.hot = o.at(e.x, e.y) }
+        }
+        let x = if moves { out.mouse_x } else { i.mouse_x }
+        let y = if moves { out.mouse_y } else { i.mouse_y }
+        if !o.caught && e.kind == app.EV_WHEEL && o.bounds.has(x, y) {
+            o.scroll_to(o.scroll - e.y * 42.0)
+            continue
+        }
+        if e.kind == app.EV_BUTTON_DOWN && k < o.clicks.len() {
+            if !o.caught && (owned || o.bounds.has(e.x, e.y)) {
+                o.clicks[k] = true
+                if k == 1 { o.point(mut t, e.x, e.y) }
+                owned = owned || o.captured
+            }
+            if o.clicks[k] { continue }
+        }
+        if e.kind == app.EV_BUTTON_UP && k < o.clicks.len() && o.clicks[k] {
+            o.clicks[k] = false
+            continue
+        }
+        if e.kind >= app.EV_TOUCH_DOWN && e.kind <= app.EV_TOUCH_UP && o.finger_event(mut t, e, owned) {
+            owned = owned || o.captured
+            continue
+        }
+        out.apply(e)
+    }
+    if o.erase > 0.0 && o.typing() && i.held(app.KEY_BACKSPACE) && o.action.is_empty() {
+        o.erase -= dt.clamp(0.0, 0.2)
+        while o.erase <= 0.0 { o.edit(app.KEY_BACKSPACE); o.erase += 0.045 }
+    } else { o.erase = 0.0 }
+    // The frame that opens the panel and the one that closes it are both private.
+    if owned {
+        out = o.release_game(i)
+        for f in i.touches { if !o.fingers.contains(f.id) { o.fingers.push(f.id) } }
+    } else {
+        out.mouse_x = i.mouse_x
+        out.mouse_y = i.mouse_y
+        out.touches = [x for x in i.touches if !o.fingers.contains(x.id)]
+    }
+    if !o.before.is_empty() { o.before = [key for key in o.before if i.held(key.code)] }
+    for k in 0..512u64 {
+        o.eaten[k] = (owned || o.eaten[k]) && i.down[k]
+        out.down[k] = i.down[k] && !o.eaten[k]
+    }
+    for k in 0..o.clicks.len() {
+        o.clicks[k] = (owned || o.clicks[k]) && i.button[k]
+        out.button[k] = i.button[k] && !o.clicks[k]
+    }
+    o.game = out
+    o.pad = pad.clone()
+    if owned {
+        o.pad.lx = 0.0; o.pad.ly = 0.0; o.pad.rx = 0.0; o.pad.ry = 0.0
+        o.pad.lt = 0.0; o.pad.rt = 0.0
+    }
+    for k in 0..pad.down.len() {
+        if owned || o.buttons[k] {
+            o.pad.down[k] = false
+            o.pad.hit[k] = false
+            // A keyboard-only closing frame need not have a sample from the pad.
+            if !owned || pad.on || pad.gone || pad.down[k] { o.buttons[k] = pad.down[k] }
+        }
+    }
+    if o.buttons[app.PAD_LT.to_u64()] { o.pad.lt = 0.0 }
+    if o.buttons[app.PAD_RT.to_u64()] { o.pad.rt = 0.0 }
+    let used = !i.events.is_empty() || pad.down.any { b => b } || pad.lx.abs() + pad.ly.abs() + pad.rx.abs() + pad.ry.abs() > 0.15
+    t.play(dt, Activity { visible: o.visible, typing: owned || o.game_typing, input: used })
+}

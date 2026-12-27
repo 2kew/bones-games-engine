@@ -3,6 +3,7 @@
 ```
 games/*            a game: init(), frame(), main, two web exports
 engine/kit         the wiring games share: window, sky, camera, input, menus, and a world from a scene file
+engine/blood_types compare versions while playing, with an optional panel and a local mailbox
 engine/<system>    one folder per system; plain data in, plain data or draw commands out
 engine/graft       grafts, the mods of players: read, ordered, run in the box of engine/wasm, written with engine/nerve (GRAFTS.md)
 grafts/*           grafts of this repository; games/GAME_api says what grafts of a game may do

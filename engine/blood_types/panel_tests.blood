@@ -1,0 +1,1071 @@
+namespace blood_types
+
+const PANEL_ROUND: str = r#"{"version":1,"id":"one","ask":"Try a hit","parts":[{"id":"hold","name":"Pause","term":"hitstop","notice":"Watch for the pause","dials":["pause_ms"]}],"takes":[{"id":"hard","name":"Hard","say":"A solid hit","set":{"pause_ms":80}},{"id":"fast","name":"Fast","set":{"pause_ms":30}}]}"#
+fn panel_round() -> BloodTypes {
+    let t = BloodTypes { moment: true }
+    let _ = t.number("pause_ms", 0.0, .None, .None)
+    let _ = t.offer(PANEL_ROUND, 0, false)
+    t
+}
+fn Overlay.tap(mut o: Overlay, mut t: BloodTypes, code: u32) {
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code })
+    i.apply(app.Event { kind: app.EV_KEY_UP, code })
+    o.input(mut t, i, ui.Pad.new(), 0.016)
+}
+test "panel keys switch keep nudge and replay, and can move" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, 48)
+    assert t.num("pause_ms") == 80.0
+    assert o.game.events.is_empty()
+    o.tap(mut t, 49)
+    assert o.captured
+    o.tap(mut t, 30)
+    o.tap(mut t, app.KEY_DOWN)
+    o.tap(mut t, app.KEY_DOWN)
+    assert o.focus == .Source
+    o.tap(mut t, app.KEY_SPACE)
+    assert t.panel().parts[0].kept
+    o.tap(mut t, 30)
+    o.tap(mut t, 48)
+    assert t.panel().current() == "B"
+    assert t.panel().badge == "A" && t.panel().title == "Hard"
+    assert t.num("pause_ms") == 80.0
+    let before = t.num("pause_ms")
+    o.tap(mut t, app.KEY_LEFT)
+    assert t.num("pause_ms") != before && t.panel().parts[0].kept
+    o.tap(mut t, app.KEY_BACKSPACE)
+    assert o.replay && !o.open
+    o.keys = Keys { panel: app.KEY_Q, next: app.KEY_E, replay: 0 }
+    o.tap(mut t, 49)
+    assert !o.open && o.game.hit(49)
+    o.tap(mut t, app.KEY_E)
+    assert t.panel().original
+    o.tap(mut t, app.KEY_Q)
+    assert o.open && !o.replay
+}
+test "closing key, text, raw events and holds belong to the panel through release" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, 49)
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_W })
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_ESCAPE })
+    i.apply(app.Event { kind: app.EV_TEXT, code: 119 })
+    let pad = ui.Pad.new()
+    o.input(mut t, i, pad, 0.0)
+    assert !o.open && o.game.events.is_empty() && o.game.text.is_empty()
+    i.clear_edges()
+    o.input(mut t, i, pad, 0.0)
+    assert !o.game.held(app.KEY_W) && !o.game.held(app.KEY_ESCAPE)
+    assert i.held(app.KEY_W) && i.held(app.KEY_ESCAPE)
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_W })
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_ESCAPE })
+    o.input(mut t, i, pad, 0.0)
+    assert !o.game.released[41] && o.game.events.is_empty()
+    o.tap(mut t, app.KEY_ESCAPE)
+    assert o.game.hit(app.KEY_ESCAPE)
+}
+test "typing survives a new round, punctuation and backspace stay in the note" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, 49)
+    o.select(.Note)
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.typing()
+    let i = app.Input.new()
+    for c in "Faster ]é".chars() { i.apply(app.Event { kind: app.EV_TEXT, code: c }) }
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note == "Faster ]é" && o.game.text.is_empty()
+    o.tap(mut t, app.KEY_BACKSPACE)
+    assert o.typing() && !o.replay
+    o.tap(mut t, app.KEY_LEFT)
+    assert t.offer(PANEL_ROUND.replace("one", "two"), 1, false)
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_TEXT, code: 33 })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.typing() && o.note == "Faster !]"
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.action == "more"
+    o.answered(false)
+    assert o.typing() && o.note == "Faster !]"
+    o.tap(mut t, app.KEY_ENTER)
+    o.answered(true)
+    assert !o.open && o.note.is_empty()
+}
+test "the gamepad can pick blind without sending and close without passing B" {
+    let t = panel_round()
+    let o = Overlay.new()
+    t.blind(352)
+    let pad = ui.Pad.new()
+    pad.down[4] = true
+    pad.hit[12] = true
+    o.input(mut t, app.Input.new(), pad, 0.0)
+    assert o.captured && !o.pad.down[4] && !o.pad.hit[12]
+    pad = ui.Pad.new()
+    pad.hit[ui.PAD_DOWN.to_u64()] = true
+    for _ in 0..8u32 {
+        if o.focus == .Pick { break }
+        o.input(mut t, app.Input.new(), pad, 0.0)
+    }
+    assert o.focus == .Pick
+    pad = ui.Pad.new()
+    pad.hit[0] = true
+    o.input(mut t, app.Input.new(), pad, 0.0)
+    assert t.panel().revealed && o.action.is_empty()
+    pad = ui.Pad.new()
+    pad.hit[1] = true
+    o.input(mut t, app.Input.new(), pad, 0.0)
+    assert o.captured && !o.reveal
+    pad = ui.Pad.new()
+    pad.down[1] = true
+    pad.hit[1] = true
+    o.input(mut t, app.Input.new(), pad, 0.0)
+    pad.hit[1] = false
+    o.input(mut t, app.Input.new(), pad, 0.0)
+    assert !o.captured && !o.pad.down[1]
+}
+test "the longest names wrap, the note stays on screen and a click can change the part" {
+    let t = BloodTypes {}
+    assert t.number("pause_ms", 0.0, .None, .None)
+    let round = PANEL_ROUND.replace("Pause", "M".repeat(24)).replace("hitstop", "W".repeat(32)).replace("Hard", "W".repeat(24)).replace("A solid hit", "W".repeat(120)).replace("Try a hit", "W".repeat(160)).replace("Watch for the pause", "M".repeat(120))
+    assert t.offer(round, 1, false)
+    t.step(1)
+    let o = Overlay.new()
+    o.tap(mut t, 49)
+    let c = ui.Canvas.new()
+    for size in [(320.0f32, 600.0f32), (1280.0f32, 720.0f32), (3840.0f32, 2160.0f32)] {
+        c.begin(size.0, size.1)
+        o.follow = true
+        o.draw(mut c, t)
+        assert o.bounds.y >= 0.0 && o.bounds.bottom() <= c.h + 0.1
+        assert o.targets.any({ h => h.press == .Note && h.at.h > 30.0 })
+        o.tap(mut t, 30)
+        c.begin(size.0, size.1)
+        o.draw(mut c, t)
+        assert o.targets.any({ h => h.press == .More })
+        if size.0 != 3840.0 { o.tap(mut t, app.KEY_ESCAPE) }
+        for h in o.targets { assert h.at.right() <= c.w && h.at.bottom() <= c.h }
+    }
+    let i = app.Input.new()
+    for h in o.targets {
+        if h.press == .More {
+            i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: h.at.cx(), y: h.at.cy() })
+            i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: h.at.cx(), y: h.at.cy() })
+            break
+        }
+    }
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert t.panel().parts[0].kept && !o.game.button_pressed[1]
+}
+
+
+test "a touch opens the empty panel, Enter needs a note and a new round leaves the note alone" {
+    let o = Overlay.new()
+    let t = BloodTypes {}
+    let c = ui.Canvas.new()
+    c.begin(360.0, 800.0)
+    o.draw(mut c, t)
+    let i = app.Input.new()
+    for kind in [app.EV_TOUCH_DOWN, app.EV_TOUCH_UP] {
+        i.apply(app.Event { kind, code: 38, x: o.bounds.cx(), y: o.bounds.cy() })
+    }
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.typing() && o.game.events.is_empty()
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.action.is_empty()
+    i.clear_edges()
+    for code in "Try heavier".chars() { i.apply(app.Event { kind: app.EV_TEXT, code }) }
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert t.number("pause_ms", 0.0, .None, .None)
+    assert t.offer(PANEL_ROUND, 1, false)
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    assert o.typing() && o.note == "Try heavier" && t.panel().fresh
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.action == "more"
+}
+
+test "a waiting build lets native players switch and asks the browser to reload" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, 48)
+    let request = PANEL_ROUND.replace("one", "two").replace("pause_ms", "new_ms").replace(r#""version":1"#, r#""version":1,"restart":true"#)
+    assert !t.offer(request, 1, false)
+    t.poll(4001)
+    o.tap(mut t, 48)
+    assert !o.restart && t.num("pause_ms") == 30.0
+    o.web = true
+    o.tap(mut t, 48)
+    assert o.restart && t.num("pause_ms") == 30.0
+    o.tap(mut t, 49)
+    assert !o.restart && o.captured
+    let stops = o.stops(t.panel())
+    assert stops[0] != .Restart && stops.contains(Press.Restart)
+    o.tap(mut t, 5)
+    assert t.num("pause_ms") == 30.0
+    o.note = "Draft"
+    let c = ui.Canvas.new()
+    c.begin(1280.0, 720.0)
+    let body = Sheet { w: 364.0, step: 37.0, focus: o.focus, hot: .Idle }
+    body.contents(mut c, o, t.panel())
+    assert body.marks.any({ m => m.text.contains("Send or clear your note") && m.text.contains("]") })
+    o.keys.next = app.KEY_E
+    assert o.draft_hint().contains("press E")
+    o.focus = .Restart
+    t.needs_restart = ""
+    o.act(mut t, t.panel(), .Restart)
+    assert !o.restart && o.stops(t.panel()).contains(o.focus)
+}
+test "a blind result names the chosen mix even when its last active version has another name" {
+    let p = Panel { title: "Flick", reveal: [Slot { ch: "1", name: "Your mix", on: true }, Slot { ch: "2", name: "Flick", on: false }] }
+    assert p.picked() == "Your mix"
+}
+test "blind is offered after trying two types and explains ties and the four places" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, 48)
+    t.play(2.1, Activity { input: true })
+    assert !o.stops(t.panel()).contains(Press.Blind)
+    o.tap(mut t, 48)
+    t.play(2.1, Activity { input: true })
+    assert o.stops(t.panel()).contains(Press.Blind)
+    let p = Panel { left_out: [LeftOut { name: "Heavy", twin: "" }, LeftOut { name: "Fast", twin: "Your mix" }] }
+    let why = p.omissions()
+    assert why.contains("Heavy") && why.contains("Fast") && why.contains("Your mix")
+}
+
+fn panel_key(mut i: app.Input, code: u32) {
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code })
+    i.apply(app.Event { kind: app.EV_KEY_UP, code })
+}
+fn write_note(mut i: app.Input, text: str) {
+    for c in text.chars() { i.apply(app.Event { kind: app.EV_TEXT, code: c }) }
+}
+fn Overlay.locate(o: Overlay, a: Press) -> ui.Rect {
+    for h in o.targets { if h.press == a { return h.at } }
+    assert false
+    ui.Rect {}
+}
+fn Overlay.layout(mut o: Overlay, t: BloodTypes, w: f32, h: f32) {
+    let c = ui.Canvas.new()
+    c.begin(w, h)
+    o.draw(mut c, t)
+}
+test "a shortcut never types into the game or the field it opened" {
+    let o = Overlay.new()
+    let t = BloodTypes { moment: true }
+    let i = app.Input.new()
+    o.tap(mut t, app.KEY_BACKSPACE)
+    assert o.game.hit(app.KEY_BACKSPACE) && !o.replay
+    panel_key(mut i, o.keys.next)
+    write_note(mut i, "]")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.events.is_empty() && o.game.text.is_empty()
+    i.clear_edges()
+    o.keys.panel = app.KEY_Q
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_Q })
+    write_note(mut i, "q")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.typing() && o.note.is_empty()
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_Q })
+    for k in [o.keys.panel, o.keys.prev, o.keys.next] {
+        i.apply(app.Event { kind: app.EV_KEY_DOWN, code: k })
+        i.apply(app.Event { kind: app.EV_TEXT, code: if k == o.keys.panel { 113 } else if k == o.keys.prev { 91 } else { 93 } })
+        i.apply(app.Event { kind: app.EV_KEY_UP, code: k })
+    }
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.typing() && o.note == "q[]"
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.game_typing = true
+    i.clear_edges()
+    panel_key(mut i, app.KEY_Q)
+    write_note(mut i, "q")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !o.open && o.game.hit(app.KEY_Q) && o.game.text == [113u32]
+}
+test "the key that enters a note contributes no text" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, 49)
+    o.select(.Note)
+    let i = app.Input.new()
+    panel_key(mut i, app.KEY_ENTER)
+    write_note(mut i, "x")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.typing() && o.note.is_empty()
+}
+test "phone corrections and held Backspace follow the order of the text" {
+    let o = Overlay.new()
+    let t = BloodTypes {}
+    let i = app.Input.new()
+    o.show(t)
+    write_note(mut i, "teh")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    i.clear_edges()
+    panel_key(mut i, app.KEY_BACKSPACE)
+    panel_key(mut i, app.KEY_BACKSPACE)
+    write_note(mut i, "he")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note == "the"
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_BACKSPACE })
+    o.input(mut t, i, ui.Pad.new(), 0.01)
+    assert o.note == "th"
+    i.clear_edges()
+    for _ in 0..6u32 { o.input(mut t, i, ui.Pad.new(), 0.1) }
+    assert o.note.is_empty()
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_BACKSPACE })
+    write_note(mut i, "a")
+    o.input(mut t, i, ui.Pad.new(), 0.1)
+    assert o.note == "a"
+}
+test "the note ends at 500 UTF-16 units without cutting a character" {
+    let t = BloodTypes {}
+    let o = Overlay.new()
+    o.show(t)
+    let i = app.Input.new()
+    write_note(mut i, "é".repeat(498))
+    i.apply(app.Event { kind: app.EV_TEXT, code: 0x1f340 })
+    write_note(mut i, "b")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note.len() == 1000 && !o.note.ends_with("b")
+    o.tap(mut t, app.KEY_BACKSPACE)
+    assert o.note == "é".repeat(498)
+    i.clear_edges()
+    write_note(mut i, "abc")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note.ends_with("ab")
+}
+test "hidden play and typing do not count towards a blind comparison" {
+    let t = panel_round()
+    let o = Overlay.new()
+    t.step(1)
+    o.visible = false
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 3.0)
+    assert t.panel().slots[0].seconds == 0.0
+    o.visible = true
+    o.show(t)
+    o.select(.Note)
+    o.tap(mut t, app.KEY_ENTER)
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 2.0)
+    assert o.typing() && t.panel().slots[0].seconds == 0.0
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 1.0)
+    assert t.panel().slots[0].seconds == 1.0
+}
+test "opening releases the game's holds once while the cursor and pad keep their identity" {
+    let o = Overlay.new()
+    let t = panel_round()
+    let i = app.Input.new()
+    let p = ui.Pad.new()
+    p.on = true
+    p.family = .PlayStation
+    p.index = 3
+    p.yes = ui.PAD_B
+    p.no = ui.PAD_A
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_W })
+    i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1 })
+    i.apply(app.Event { kind: app.EV_TOUCH_DOWN, code: 8 })
+    i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 120.0, y: 277.0 })
+    o.input(mut t, i, p, 0.0)
+    assert o.game.held(app.KEY_W) && o.game.button[1] && o.game.touches.len() == 1
+    i.clear_edges()
+    panel_key(mut i, o.keys.panel)
+    o.input(mut t, i, p, 0.0)
+    assert o.game.released[app.KEY_W.to_u64()]
+    assert o.game.events.any({ e => e.kind == app.EV_BUTTON_UP && e.code == 1 && e.x == 120.0 && e.y == 277.0 })
+    assert o.game.events.any({ e => e.kind == app.EV_TOUCH_UP && e.code == 8 })
+    assert o.game.mouse_x == 120.0 && o.game.mouse_y == 277.0
+    assert o.pad.on && o.pad.family == .PlayStation && o.pad.yes == p.yes && o.pad.no == p.no && o.pad.index == 3
+    i.clear_edges()
+    o.input(mut t, i, p, 0.0)
+    assert o.game.events.is_empty()
+    i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 3 })
+    panel_key(mut i, app.KEY_ESCAPE)
+    o.input(mut t, i, p, 0.0)
+    i.clear_edges()
+    o.input(mut t, i, p, 0.0)
+    assert !o.game.button[1] && !o.game.button[3] && !o.game.held(app.KEY_W) && o.game.touches.is_empty()
+}
+test "a caught pointer ignores the strip and a strip click stays private through release or blur" {
+    let o = Overlay.new()
+    let t = panel_round()
+    let i = app.Input.new()
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    o.layout(t, 1280.0, 720.0)
+    let r = o.locate(.Next)
+    i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: r.cx(), y: r.cy() })
+    i.apply(app.Event { kind: app.EV_MOUSE_DELTA, x: 18.0 })
+    i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: i.mouse_x, y: i.mouse_y })
+    o.caught = true
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.button_pressed[1] && o.game.mouse_dx == 18.0 && t.panel().original
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_BUTTON_UP, code: 1 })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    o.caught = false
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: i.mouse_x, y: i.mouse_y })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !o.game.button_pressed[1] && !t.panel().original
+    i.clear_edges()
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !o.game.button[1]
+    i.apply(app.Event { kind: app.EV_BLUR })
+    i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 1.0, y: 1.0 })
+    i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: i.mouse_x, y: i.mouse_y })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.button[1] && o.game.button_pressed[1]
+}
+
+fn finger(mut i: app.Input, kind: u32, id: u32, r: ui.Rect) {
+    i.apply(app.Event { kind, code: id, x: r.cx(), y: r.cy() })
+}
+test "a finger stays private over the strip and after dismissing the sheet" {
+    let o = Overlay.new()
+    let t = panel_round()
+    let i = app.Input.new()
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    o.layout(t, 360.0, 800.0)
+    let strip = o.locate(.Panel)
+    finger(mut i, app.EV_TOUCH_DOWN, 4, strip)
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.touches.is_empty() && o.game.events.is_empty()
+    i.clear_edges()
+    finger(mut i, app.EV_TOUCH_DOWN, 5, strip)
+    finger(mut i, app.EV_TOUCH_UP, 5, strip)
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !o.open && o.game.touches.is_empty()
+    i.clear_edges()
+    finger(mut i, app.EV_TOUCH_UP, 4, strip)
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.open
+    o.layout(t, 360.0, 800.0)
+    i.clear_edges()
+    finger(mut i, app.EV_TOUCH_DOWN, 8, ui.Rect {})
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !o.open
+    i.clear_edges()
+    finger(mut i, app.EV_TOUCH_MOVE, 8, strip)
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.events.is_empty() && o.game.touches.is_empty()
+    i.clear_edges()
+    finger(mut i, app.EV_TOUCH_UP, 8, strip)
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.events.is_empty()
+}
+test "touch needs a matching press and lift and blur cancels the gesture" {
+    let o = Overlay.new()
+    let t = panel_round()
+    let i = app.Input.new()
+    o.tap(mut t, 48)
+    o.show(t)
+    o.layout(t, 1080.0, 2340.0)
+    let a = o.locate(.Note)
+    let b = o.locate(.Use)
+    finger(mut i, app.EV_TOUCH_DOWN, 3, a)
+    finger(mut i, app.EV_TOUCH_MOVE, 3, b)
+    finger(mut i, app.EV_TOUCH_UP, 3, b)
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.action.is_empty()
+    i.clear_edges()
+    finger(mut i, app.EV_TOUCH_DOWN, 9, a)
+    i.apply(app.Event { kind: app.EV_BLUR })
+    finger(mut i, app.EV_TOUCH_DOWN, 10, b)
+    finger(mut i, app.EV_TOUCH_UP, 10, b)
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.action == "use"
+    let before = t.panel().current()
+    o.tap(mut t, o.keys.next)
+    assert t.panel().current() == before && o.action == "use"
+    o.answered(false)
+    o.tap(mut t, o.keys.next)
+    assert t.panel().current() != before
+}
+test "View alone and unrelated buttons pass through and a used chord waits for release" {
+    let t = panel_round()
+    let o = Overlay.new()
+    let v = ui.PAD_BACK.to_u64()
+    let a = ui.PAD_A.to_u64()
+    let r = ui.PAD_RIGHT.to_u64()
+    let p = ui.Pad.new()
+    p.down[v] = true
+    p.hit[v] = true
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.down[v] && o.pad.hit[v]
+    p.hit[v] = false
+    p.down[a] = true
+    p.hit[a] = true
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.down[v] && o.pad.hit[a]
+    p.down[r] = true
+    p.hit[r] = true
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert !o.pad.hit[r] && !o.pad.down[v] && o.pad.down[a] && t.panel().current() == "A"
+    p.down[v] = false
+    p.hit[r] = false
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert !o.pad.down[r]
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    o.keys.view = ui.PAD_NONE
+    p.down[v] = true
+    p.hit[r] = true
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.hit[r] && t.panel().current() == "A"
+}
+test "a gamepad can step out of a note and close with a held button" {
+    let o = Overlay.new()
+    let t = BloodTypes {}
+    let p = ui.Pad.new()
+    o.show(t)
+    assert o.typing()
+    p.hit[p.no.to_u64()] = true
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert !o.typing() && o.captured
+    p = ui.Pad.new()
+    p.hit[p.no.to_u64()] = true
+    p.down[p.no.to_u64()] = true
+    o.input(mut t, app.Input.new(), p, 0.0)
+    p.hit[p.no.to_u64()] = false
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert !o.open && !o.pad.down[p.no.to_u64()]
+}
+test "queued answers stop saying sending on timeout and refusals keep their reason" {
+    let t = panel_round()
+    let o = Overlay.new()
+    let reply = t.reply("more", "Make it slower", "test", 1, 0)
+    assert !reply.is_empty()
+    o.delivery(1, 0, "", "")
+    let sending = o.status(t.panel())
+    assert !sending.is_empty()
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 6.0)
+    assert o.disconnected(t.panel()) && o.status(t.panel()) != sending
+    o.delivery(0, 0, reply, "Wrong round")
+    o.delivery(0, 0, "", "")
+    assert o.refusal == "Wrong round" && !o.disconnected(t.panel())
+    o.delivery(0, 1, "", "")
+    t.delivered(1, 1)
+    assert o.refusal == "Wrong round"
+    o.action = "more"
+    o.answered(true)
+    assert o.refusal.is_empty()
+    let unread = o.status(t.panel())
+    t.cursor(1)
+    assert !unread.is_empty() && unread != o.status(t.panel())
+}
+test "an answer keeps its note until queued and new typing survives the decision" {
+    for queued in [true, false] {
+        let t = BloodTypes {}
+        let o = Overlay.new()
+        o.show(t)
+        let i = app.Input.new()
+        write_note(mut i, "One")
+        panel_key(mut i, app.KEY_ENTER)
+        write_note(mut i, "Two")
+        o.input(mut t, i, ui.Pad.new(), 0.0)
+        assert o.action == "more" && o.note == "One"
+        o.answered(queued)
+        assert o.note == if queued { "Two" } else { "OneTwo" }
+    }
+}
+
+fn many_parts() -> BloodTypes {
+    let t = BloodTypes { moment: true }
+    let rows: Vec<str> = []
+    let versions: Vec<str> = []
+    for i in 0..6u64 {
+        assert t.number("d$i", 0.0, .None, .None)
+        rows.push("{\"id\":\"p$i\",\"name\":\"Contact part $i\",\"term\":\"contact $i\",\"dials\":[\"d$i\"]}")
+    }
+    for n in 1..5u64 {
+        let dials = ["\"d$i\":$n" for i in 0..6u64]
+        versions.push("{\"id\":\"v$n\",\"name\":\"Hit $n\",\"set\":{${std.text.join(dials, ",")}}}")
+    }
+    let sample = "{\"version\":1,\"id\":\"many\",\"parts\":[${std.text.join(rows, ",")}],\"takes\":[${std.text.join(versions, ",")}],\"base\":{\"d0\":9}}"
+    assert t.offer(sample, 0, false)
+    t.step(1)
+    t.play(2.0, Activity { input: true })
+    t.step(1)
+    t.play(2.0, Activity { input: true })
+    t
+}
+test "the badge names each source once in type order and fits three letters" {
+    let t = many_parts()
+    t.keep(0)
+    assert t.panel().badge == "B"
+    t.go(0)
+    assert t.panel().badge == "AB" && t.panel().title == "Your mix"
+    t.take(1, 1)
+    assert t.panel().badge == "AB"
+    t.take(2, 3)
+    assert t.panel().badge == "ABD"
+    t.take(3, 2)
+    assert t.panel().badge == "ABC"
+    t.take(4, 0)
+    t.go(3)
+    assert t.panel().badge == "ABD"
+    t.go(5)
+    assert t.panel().badge == "ABY"
+    t.go(4)
+    assert t.panel().badge == "O"
+    t.go(0)
+    assert t.panel().badge == "ABC"
+    let c = ui.Canvas.new()
+    c.begin(320.0, 568.0)
+    for letters in ["AB", "ABC", "BCD", "DOY"] {
+        assert c.measure(letters, style(badge_size(letters), PAPER, true), 0.0).0 <= 24.0
+    }
+}
+test "a blind test reveals the letters, a new round holds the values without the old letters" {
+    let t = many_parts()
+    t.take(0, 0)
+    t.blind(8)
+    assert t.panel().blind && t.panel().badge.is_empty()
+    for i in 0..t.order.len() { if t.order[i] == MIX { t.go(i) } }
+    let chosen = t.at
+    t.pick()
+    assert t.panel().reveal[chosen].badge == "AB"
+    let next = r#"{"version":1,"id":"next","parts":[{"id":"hit","name":"Hit","dials":["d0"]}],"takes":[{"id":"tap","name":"Tap","set":{"d0":5}}]}"#
+    assert t.offer(next, 1, false)
+    let held = t.panel()
+    assert held.held && held.badge.is_empty() && held.title == "Your mix"
+    assert held.say() == "New versions are here. You are still playing your own mix."
+    let back = BloodTypes {}
+    for i in 0..6u64 { assert back.number("d$i", 0.0, .None, .None) }
+    assert back.restore(t.live("game", 2), "game") && back.offer(next, 3, true)
+    let p = back.panel()
+    assert p.held && p.badge.is_empty() && p.title == held.title && p.say() == held.say()
+    t.step(1)
+    assert t.panel().badge == "A"
+}
+fn Overlay.walk(mut o: Overlay, mut t: BloodTypes, w: f32, h: f32, pad: bool) -> Vec<Press> {
+    let all = o.stops(t.panel())
+    let seen: Vec<Press> = []
+    let c = ui.Canvas.new()
+    for _ in 0..all.len() {
+        c.begin(w, h)
+        o.draw(mut c, t)
+        assert !seen.contains(o.focus)
+        seen.push(o.focus)
+        assert o.targets.any({ hit => hit.press == o.focus && hit.at.h >= 20.0 * o.scale })
+        if o.touch || w < h {
+            // Measure the control before the scroll edge clips its visible hit area.
+            let sheet = Sheet { step: 48.0, w: if w < h { 402.0 } else { 364.0 } }
+            let p = t.panel()
+            sheet.head(mut c, o, p)
+            sheet.contents(mut c, o, p)
+            sheet.answers(mut c, o, p)
+            for hit in sheet.hits { assert hit.at.w >= 47.99 && hit.at.h >= 47.99 }
+        }
+        if pad {
+            let cross = ui.Pad.new()
+            cross.hit[ui.PAD_DOWN.to_u64()] = true
+            o.input(mut t, app.Input.new(), cross, 0.016)
+        } else { o.tap(mut t, app.KEY_DOWN) }
+    }
+    assert seen[0] == o.focus
+    for a in all { assert seen.contains(a) }
+    seen
+}
+test "four versions, mix, original and all six parts are reachable at every screen size" {
+    let sizes = ui.check_sizes()
+    for size in [(2340u32, 1080u32), (360, 800), (800, 360), (320, 568), (430, 932), (932, 430), (1440, 900), (3840, 2160)] { sizes.push(size) }
+    for size in sizes {
+        let (w, h) = (size.0.to_f32(), size.1.to_f32())
+        for pad in [false, true] {
+            let t = many_parts()
+            assert t.panel().slots.len() == 6 && t.panel().parts.len() == 6
+            let o = Overlay.new()
+            let touch = !pad && (w < h || w == 2340.0 || w == 800.0 || w == 932.0)
+            let scale = ui.scale_for(w, h, touch)
+            let safe = ui.phone_insets(w, h)
+            o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+            o.touch = touch
+            o.controller = pad
+            o.layout(t, w, h)
+            assert o.bounds.y >= safe.top * scale - 0.1 && o.bounds.bottom() <= h * 0.5
+            if touch { assert o.locate(.Next).w >= 47.99 * scale }
+            o.show(t)
+            let main = o.walk(mut t, w, h, pad)
+            assert o.bounds.bottom() <= h - safe.bottom * scale + 0.1 && o.bounds.y >= safe.top * scale - 0.1
+            for n in 0..6u64 { assert main.contains(Press.Go(n)) }
+            for a in [Press.Replay, Press.Blind, Press.Adjust, Press.Use, Press.Panel] { assert main.contains(a) }
+            assert main.contains(Press.Note) == !pad
+            if !pad && touch {
+                let main_page = t.panel()
+                o.act(mut t, main_page, .Note)
+                assert o.comment && o.typing()
+                o.tap(mut t, app.KEY_TAB)
+                assert o.focus == .Send && !o.typing()
+                o.back_up(t.panel())
+            } else { assert main.contains(Press.Send) }
+            let panel = t.panel()
+            o.act(mut t, panel, .Adjust)
+            assert o.focus == .Marks
+            o.arrow(mut t, panel, 1)
+            let parts = o.walk(mut t, w, h, pad)
+            for n in 0..6u64 { assert parts.contains(Press.Part(n)) }
+            for a in [Press.Marks, Press.Values, Press.Source, Press.Undo, Press.Back, Press.Panel, Press.Replay] { assert parts.contains(a) }
+            o.back_up(t.panel())
+            let now = t.panel()
+            o.act(mut t, now, .Blind)
+            o.show(t)
+            let blind = o.walk(mut t, w, h, pad)
+            for a in [Press.Replay, Press.Pick, Press.Stop, Press.Panel] { assert blind.contains(a) }
+            let hidden = t.panel()
+            o.act(mut t, hidden, .Pick)
+            let pick = o.walk(mut t, w, h, pad)
+            assert pick.contains(Press.Back) && (pick.contains(Press.Use) || pick.contains(Press.None))
+            o.action = if t.panel().original { "none" } else { "use" }
+            o.answered(true)
+            let receipt = o.walk(mut t, w, h, pad)
+            assert receipt.contains(Press.Back) && receipt.contains(Press.Replay)
+            o.back_up(t.panel())
+            o.web = true
+            t.needs_restart = "another"
+            let reload = o.walk(mut t, w, h, pad)
+            assert reload.contains(Press.Restart)
+        }
+    }
+}
+
+test "a lost window releases held game keys once" {
+    let t = panel_round()
+    let o = Overlay.new()
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_W })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_BLUR })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.released[app.KEY_W.to_u64()] && !o.game.held(app.KEY_W)
+    i.clear_edges()
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !o.game.released[app.KEY_W.to_u64()]
+}
+test "the phone keyboard leaves touch targets large while editing a note" {
+    let t = BloodTypes {}
+    let o = Overlay.new()
+    o.touch = true
+    o.show(t)
+    o.tap(mut t, app.KEY_BACKSPACE)
+    o.layout(t, 2340.0, 1080.0)
+    assert o.locate(.Send).h >= 47.99 * ui.scale_for(2340.0, 1080.0, true)
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 90.0, y: 74.0 })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !o.touch
+}
+test "a lift missed in the game menu frees both the panel and the finger number" {
+    for reuse in [false, true] {
+        let t = panel_round()
+        let o = Overlay.new()
+        let i = app.Input.new()
+        o.input(mut t, i, ui.Pad.new(), 0.0)
+        o.layout(t, 360.0, 800.0)
+        let r = o.locate(.Panel)
+        finger(mut i, app.EV_TOUCH_DOWN, 2, r)
+        o.input(mut t, i, ui.Pad.new(), 0.0)
+        finger(mut i, app.EV_TOUCH_UP, 2, r)
+        i.clear_edges()
+        if reuse {
+            i.apply(app.Event { kind: app.EV_TOUCH_DOWN, code: 2, x: 50.0, y: 600.0 })
+        } else {
+            finger(mut i, app.EV_TOUCH_DOWN, 3, r)
+            finger(mut i, app.EV_TOUCH_UP, 3, r)
+        }
+        o.input(mut t, i, ui.Pad.new(), 0.0)
+        if reuse { assert o.game.touches.len() == 1 && o.game.events.len() == 1 }
+        else { assert o.open }
+    }
+}
+test "held keys cannot type into a new note and other letters still work" {
+    let t = BloodTypes {}
+    let o = Overlay.new()
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_W })
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: o.keys.panel })
+    write_note(mut i, "ü")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    i.clear_edges()
+    write_note(mut i, "üü")
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_A })
+    write_note(mut i, "a")
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_A })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note == "a"
+    i.clear_edges()
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_W })
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_W })
+    write_note(mut i, "w")
+    i.apply(app.Event { kind: app.EV_KEY_UP, code: app.KEY_W })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note == "aw"
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.tap(mut t, app.KEY_ESCAPE)
+    i = app.Input.new()
+    panel_key(mut i, o.keys.next)
+    write_note(mut i, "你")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.text == [0x4f60u32]
+}
+test "a queued answer starts its own wait and refusal opens its note for editing" {
+    let t = panel_round()
+    t.step(1)
+    let o = Overlay.new()
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 9.0)
+    o.show(t)
+    o.action = "use"
+    o.note = "Lighter"
+    let line = t.reply(o.action, o.note, "test", 1, 0)
+    o.answered(true)
+    o.delivery(1, 0, "", "")
+    assert o.receipt && !o.disconnected(t.panel())
+    o.delivery(0, 0, line, "Try again")
+    assert !o.receipt && o.typing() && o.stops(t.panel()).contains(o.focus)
+    let i = app.Input.new()
+    write_note(mut i, "!")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note == "Lighter!"
+    assert t.offer(PANEL_ROUND.replace("one", "two"), 9, false)
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    assert o.refusal.is_empty() && o.note == "Lighter!"
+}
+test "a refused note is visible beside the new draft and returns to an empty field" {
+    let t = BloodTypes {}
+    let o = Overlay.new()
+    o.show(t)
+    o.note = "Keep the pause."
+    let earlier = r#"{"note":"Fewer sparks."}"#
+    o.delivery(0, 0, earlier, "Wrong round")
+    let body = Sheet { w: 320.0, step: 44.0, focus: o.focus, hot: .Idle }
+    let c = ui.Canvas.new()
+    c.begin(360.0, 800.0)
+    body.contents(mut c, o, t.panel())
+    assert body.marks.any({ m => m.text.contains("Fewer sparks.") })
+    assert o.note == "Keep the pause."
+    o.note = ""
+    o.delivery(0, 0, earlier, "Wrong round")
+    assert o.typing() && o.note == "Fewer sparks." && o.caret == o.note.len()
+}
+test "entering a restored draft starts at its end" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    o.note = "Less metal"
+    o.show(t)
+    o.select(.Note)
+    o.tap(mut t, app.KEY_ENTER)
+    let i = app.Input.new()
+    write_note(mut i, "!")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.note == "Less metal!"
+}
+test "an open panel owns both sticks and triggers until the buttons come up" {
+    let t = panel_round()
+    let o = Overlay.new()
+    let p = ui.Pad.new()
+    p.lx = 0.2; p.ly = -0.5; p.rx = 1.0; p.ry = -1.0
+    p.lt = 0.1; p.rt = 1.0
+    p.on = true
+    p.down[app.PAD_RT.to_u64()] = true
+    o.show(t)
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.lx == 0.0 && o.pad.ly == 0.0 && o.pad.rx == 0.0 && o.pad.ry == 0.0
+    assert o.pad.lt == 0.0 && o.pad.rt == 0.0
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.lt == p.lt && o.pad.rt == 0.0
+    p.down[app.PAD_RT.to_u64()] = false
+    p.rt = 0.1
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.rt == p.rt
+    p.lt = 1.0
+    p.down[app.PAD_LT.to_u64()] = true
+    o.show(t)
+    o.input(mut t, app.Input.new(), p, 0.0)
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.lt == 0.0 && !o.pad.down[app.PAD_LT.to_u64()]
+    p.down[app.PAD_LT.to_u64()] = false
+    p.lt = 0.1
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.pad.lt == p.lt
+}
+test "a pad or outside tap waits for the answer even beside the game's field" {
+    let t = panel_round()
+    let o = Overlay.new()
+    let p = ui.Pad.new()
+    let i = app.Input.new()
+    o.game_typing = true
+    o.show(t)
+    o.action = "more"
+    p.hit[p.no.to_u64()] = true
+    o.input(mut t, i, p, 0.0)
+    assert o.open
+    i.apply(app.Event { kind: app.EV_TOUCH_DOWN, code: 2, x: 5.0, y: 10.0 })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.open
+    o.answered(false)
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert !o.open
+}
+test "a wheel and a click use the pointer position at the time of each event" {
+    let t = panel_round()
+    let o = Overlay.new()
+    let i = app.Input.new()
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    o.layout(t, 1280.0, 720.0)
+    let r = o.locate(.Next)
+    i.mouse_x = r.cx()
+    i.mouse_y = r.cy()
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.mouse_x == r.cx() && o.game.mouse_y == r.cy()
+    i.apply(app.Event { kind: app.EV_WHEEL, y: 1.0 })
+    i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: r.cx(), y: r.cy() })
+    i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 64.0, y: 630.0 })
+    i.apply(app.Event { kind: app.EV_WHEEL, y: -2.0 })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.game.wheel == -2.0 && !o.game.button_pressed[1] && !t.panel().original
+}
+
+test "a walking key can repeat in another language until a real letter is typed" {
+    for letter in ["w", "W", "z", "\\"] {
+        let t = BloodTypes {}
+        let o = Overlay.new()
+        let i = app.Input.new()
+        let key = if letter == "\\" { o.keys.panel } else { app.KEY_W }
+        i.apply(app.Event { kind: app.EV_KEY_DOWN, code: key })
+        o.input(mut t, i, ui.Pad.new(), 0.0)
+        if !o.open { o.show(t) }
+        i.clear_edges()
+        write_note(mut i, letter)
+        o.input(mut t, i, ui.Pad.new(), 0.0)
+        assert o.note.is_empty()
+        i.clear_edges()
+        i.apply(app.Event { kind: app.EV_KEY_DOWN, code: 29 })
+        write_note(mut i, "w")
+        o.input(mut t, i, ui.Pad.new(), 0.0)
+        assert o.note == "w"
+    }
+}
+test "an earlier note survives empty refusals and a new round until the player gets it back" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    o.show(t)
+    o.write()
+    o.note = "Second"
+    o.delivery(1, 0, r#"{"note":"First"}"#, "Wrong round")
+    o.delivery(0, 0, r#"{"note":""}"#, "No note")
+    assert t.offer(PANEL_ROUND.replace("one", "two"), 1, false)
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    assert o.refusal.is_empty() && o.note == "Second"
+    let body = Sheet { w: 364.0, step: 37.0, focus: o.focus, hot: .Idle }
+    let c = ui.Canvas.new()
+    c.begin(1280.0, 720.0)
+    body.contents(mut c, o, t.panel())
+    assert body.marks.any({ m => m.text.contains("First") })
+    o.tap(mut t, app.KEY_ENTER)
+    o.answered(true)
+    assert o.note == "First" && o.caret == o.note.len() && o.refused_note.is_empty()
+}
+test "switching away from a receipt or Use leaves a visible keyboard choice" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, o.keys.next)
+    o.show(t)
+    o.select(.Use)
+    o.tap(mut t, app.KEY_ENTER)
+    o.answered(true)
+    assert o.receipt
+    o.tap(mut t, 5)
+    assert !o.receipt && o.stops(t.panel()).contains(o.focus)
+    o.select(.Use)
+    o.tap(mut t, 18)
+    assert t.panel().original && o.stops(t.panel()).contains(o.focus)
+}
+test "opening on the first part returns to the top and a pad ends touch mode" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    o.touch = true
+    o.show(t)
+    o.scroll = 110.0
+    o.close()
+    let p = ui.Pad.new()
+    p.down[o.keys.view.to_u64()] = true
+    p.hit[ui.PAD_DOWN.to_u64()] = true
+    o.input(mut t, app.Input.new(), p, 0.0)
+    assert o.open && o.scroll == 0.0 && !o.touch
+}
+test "a click uses its own place after the game menu moved the pointer" {
+    let t = panel_round()
+    let o = Overlay.new()
+    let i = app.Input.new()
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    o.layout(t, 1280.0, 720.0)
+    let r = o.locate(.Next)
+    i.apply(app.Event { kind: app.EV_BUTTON_DOWN, code: 1, x: r.cx(), y: r.cy() })
+    i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 30.0, y: 550.0 })
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert !t.panel().original && !o.game.button_pressed[1]
+}
+
+test "the strip, panel and blind result name a mix even if B only sets the part kept from A" {
+    let t = BloodTypes {}
+    for name in ["ms", "n", "kb"] { assert t.number(name, 0.0, .None, .None) }
+    assert t.offer("""
+        {"version":1,"id":"r1","parts":[{"id":"pause","name":"Pause","dials":["ms"]},
+         {"id":"sparks","name":"Sparks","dials":["n"]},{"id":"push","name":"Push","dials":["kb"]}],
+         "takes":[{"id":"bite","name":"Bite","say":"Heavy and slow.","set":{"ms":100,"n":4,"kb":2}},
+                  {"id":"flick","name":"Flick","say":"Quick.","set":{"ms":17}}]}
+        """, 0, true)
+    t.go(0)
+    t.keep(0)
+    assert t.panel().badge == "A" && t.panel().title == "Bite"
+    t.go(1)
+    assert t.num("ms") == 100.0 && t.num("n") == 0.0 && t.num("kb") == 0.0
+    let p = t.panel()
+    assert p.current() == "B" && p.badge == "AB" && p.title == "Your mix"
+    assert p.say() == "You changed Pause." && p.mix()
+    let c = ui.Canvas.new()
+    c.begin(1280.0, 720.0)
+    let o = Overlay.new()
+    let body = Sheet { w: 364.0, step: 37.0, focus: .Idle, hot: .Idle }
+    body.contents(mut c, o, p)
+    for text in ["AB", "Your mix", "Pause", "Everything else"] { assert body.marks.any({ m => m.text == text }) }
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+    o.draw(mut c, t)
+    assert !o.open && c.count() > 0 && o.locate(.Next).w > 0.0
+    assert o.strip_text(p, false).contains("You changed Pause")
+    t.blind(8)
+    for i in 0..t.order.len() { if t.order[i] == MIX { t.go(i) } }
+    t.pick()
+    let result = t.panel()
+    assert result.picked() == "Your mix" && result.reveal[t.at].badge == "AB"
+    assert result.title == p.title && result.badge == p.badge && result.say() == p.say()
+    t.keep(0)
+    assert t.panel().badge == "B"
+    t.keep(1)
+    assert t.panel().badge == "B" && t.panel().title == "Flick" && t.panel().say() == "You changed Sparks."
+    t.go(0)
+    assert t.panel().badge == "AO" && t.panel().title == "Your mix"
+}
+
+test "keeping a part already from the base adds no letter" {
+    let t = BloodTypes {}
+    assert t.number("ms", 0.0, .None, .None) && t.number("n", 0.0, .None, .None)
+    assert t.offer("""
+        {"version":1,"id":"r","base":{"n":2},"parts":[{"id":"pause","name":"Pause","dials":["ms"]},
+         {"id":"sparks","name":"Sparks","dials":["n"]}],
+         "takes":[{"id":"a","name":"Bite","set":{"n":4}},{"id":"b","name":"Flick","set":{"ms":17}}]}
+        """, 0, true)
+    t.go(1)
+    t.keep(1)
+    assert t.panel().parts[1].ch == "Y" && t.panel().badge == "B" && t.panel().title == "Flick"
+}

@@ -1,0 +1,152 @@
+namespace blood_types
+
+test "wait for a late registration, reject other faults at once" {
+    let t = game()
+    t.step(1)
+    let next = BASED.replace("\"ms\"", "\"new\"")
+    assert !t.offer(next, 10, false)
+    assert t.reason.is_empty() && t.num("ms") == 100.0
+    t.poll(3009)
+    assert t.reason.is_empty()
+    assert t.boolean("extra", false)
+    t.poll(3010)
+    assert t.reason.is_empty()
+    t.poll(4010)
+    assert t.reason.contains("new")
+    assert t.number("new", 0.0, .None, .None)
+    t.poll(4011)
+    assert t.reason.is_empty() && t.round_id == "r2"
+    assert t.num("ms") == 100.0 && t.num("new") == 0.0
+    t.step(1)
+    assert t.num("ms") == 0.0 && t.num("new") == 35.0
+    let bad = ONE.replace("[\"ms\"]", "[\"ms\",\"later\"]").replace("100", "200")
+    assert !t.offer(bad, 5000, false) && t.reason.contains("ms")
+    assert t.round_id == "r2" && t.num("new") == 35.0
+    let error = std.json.Value.parse(t.live("Test", 0))?.get("error")?
+    assert string_at(error, "round") == "r1"
+}
+
+test "restart waits for code only once" {
+    let t = game()
+    let next = BASED.replace("\"ms\"", "\"new\"").replace("\"version\"", "\"restart\":true,\"version\"")
+    assert !t.offer(next, 0, false)
+    assert t.panel().reload && t.needs_restart == "r2" && t.panel().notice.contains("your own mix")
+    assert t.boolean("other", false)
+    t.poll(1)
+    assert t.panel().reload && string_at(std.json.Value.parse(t.live("Game", 1))?, "needs_restart") == "r2"
+    t.poll(3000)
+    assert t.needs_restart == "r2" && t.reason.is_empty() && t.panel().reload && t.panel().restart_base
+    t.step(1)
+    assert t.num("ms") == 100.0
+    assert t.number("new", 0.0, .None, .None)
+    t.poll(3001)
+    assert t.round_id == "r2" && t.needs_restart.is_empty()
+    let r = BloodTypes {}
+    assert !r.offer(next, 0, true)
+    r.poll(3000)
+    assert r.needs_restart.is_empty() && !r.reason.is_empty()
+    assert r.number("new", 0.0, .None, .None)
+    r.poll(3100)
+    assert r.num("new") == 60.0 && r.panel().title == "What you had"
+}
+
+test "a new dial without a base still needs a reload" {
+    let t = BloodTypes {}
+    assert !t.offer(ONE.replace("\"version\"", "\"restart\":true,\"version\""), 1, false)
+    assert t.panel().notice == "New versions are ready. They need a reload."
+}
+
+test "a refused dial keeps its original and explains the failure immediately" {
+    let t = BloodTypes {}
+    assert !t.number("ms", 42.0, .Some(50.0), .None)
+    assert t.num("ms") == 42.0
+    assert !t.offer(ONE, 0, false)
+    assert t.reason.contains("ms") && t.reason.contains("minimum") && !t.reason.contains("will load")
+    t.reset()
+    assert t.num("ms") == 42.0 && t.number("ms", 42.0, .Some(0.0), .None)
+    assert t.offer(ONE, 1, false) && t.num("ms") == 42.0
+    assert !t.number("ms", 7.0, .None, .None) && t.num("ms") == 42.0
+    assert !t.number("inf", std.f32.from_bits(0x7f800000), .None, .None)
+    assert !t.number("nan", std.f32.from_bits(0x7fc00000), .None, .None)
+    assert t.num("inf").is_finite() && t.num("nan").is_finite()
+    assert !t.offer(BASED.replace("\"ms\"", "\"late\""), 2, false)
+    assert t.reason.is_empty() && !t.color("late", "red")
+    t.poll(3)
+    assert t.reason.contains("late") && t.reason.contains("colour")
+}
+
+test "torn files, another game and a foreign engine leave the running version alone" {
+    let t = game()
+    t.step(1)
+    assert !t.offer(BASED[0..90].clone(), 0, false) && t.reason.is_empty()
+    assert t.num("ms") == 100.0
+    let live = t.live("My game", 5)
+    let r = BloodTypes {}
+    assert !r.restore(live, "A different game")
+    assert !r.restore(live.replace("bones", "web"), "My game")
+    assert !r.restore(live[0..live.len() - 1].clone(), "My game")
+    assert !r.restore(live.replace("\"kept\":[]", "\"kept\":[0]"), "My game")
+    assert r.number("ms", 0.0, .None, .None)
+    assert r.offer(ONE, 0, true) && r.num("ms") == 0.0
+}
+
+test "reject wrong shapes, duplicate and reserved names and malformed text" {
+    let t = game()
+    t.step(1)
+    let bad: Vec<str> = [
+        "[]", "null", "1", "{}", ONE.replace("\"r1\"", "\"Original\""), ONE.replace("r1", "yours"),
+        ONE.replace("\"r1\"", "1"), ONE.replace("\"version\":1", "\"version\":1,\"version\":1"),
+        ONE.replace("\"version\":1", "\"ask\":4,\"version\":1"),
+        ONE.replace("\"version\":1", "\"restart\":1,\"version\":1"),
+        ONE.replace("Hard", "1234567890123456789012345"), ONE.replace("Hard", "  "),
+        ONE.replace("Hard", "A\\nB"), ONE.replace("Hard", "\\u202eOther"),
+        ONE.replace("Hard", "Yours"), ONE.replace("Hard", " fast "), ONE.replace("hard", "fast"),
+        ONE.replace("freeze", "original"), ONE.replace("\"ms\"", "\".ms\""),
+        ONE.replace("100", "150.000001"), ONE.replace("100", "1e39"), ONE.replace("100", "null"), ONE.replace("100", "[20]"),
+        ONE.replace("\"ms\":100", "\"ms\":10,\"ms\":20"), ONE.replace("\"ms\":100", ""),
+        ONE.replace("\"dials\"", "\"dial\""), ONE.replace("\"set\"", "\"sets\""),
+        ONE.replace("[\"ms\"]", "[]"), ONE.replace("[\"ms\"]", "[false]"),
+        BASED.replace("\"r1\"", "\"r2\""), BASED.replace("\"start\":\"soft\"", "\"start\":false"),
+        BASED.replace("\"ms\":60", "\"ms\":true"), BASED.replace("\"ms\":60", "\"ms\":151")
+    ]
+    for text in bad {
+        assert !t.offer(text, 0, false)
+        assert !t.reason.is_empty()
+        assert t.num("ms") == 100.0 && t.round_id == "r1"
+        assert t.offer(ONE, 1, false) && t.reason.is_empty()
+    }
+}
+
+test "bounded input, one document only, no overflow on large values" {
+    let t = game()
+    let s = "x"
+    for _ in 0..17 { s = "$s$s" }
+    assert !t.offer(s, 0, false) && !t.reason.is_empty() && !t.restore(s, "Game")
+    let deep = "0"
+    for _ in 0..1000 { deep = "[$deep]" }
+    assert !t.offer(deep, 0, false) && !t.reason.is_empty()
+    assert !t.offer("$BASED$ONE", 0, false)
+    assert t.round_id == "r1"
+    let u = BloodTypes {}
+    assert u.number("ms", -3.0e38, .None, .None)
+    assert u.offer(ONE.replace("100", "3e38"), 0, false)
+    u.step(1)
+    u.nudge(0, 1)
+    assert u.num("ms").is_finite() && u.num("ms") > 3.0e38
+    assert std.json.Value.parse(u.reply("use", "", "a", 1, 1))?.is_object()
+}
+
+test "registrations and colour checks" {
+    let t = BloodTypes {}
+    assert !t.number("0", 0.0, .None, .None)
+    assert !t.number("n", 1.0, .Some(2.0), .None)
+    assert !t.choice("c", "a", ["b"]) && !t.choice("c", "a", ["a", "a"])
+    assert !t.color("rgb", "#ffff") && !t.color("rgb", "abcdefg")
+    assert t.color("ms", "#aabbcc")
+    assert !t.boolean("ms", true)
+    assert !t.offer(ONE, 0, false)
+    assert t.text("ms") == "#aabbcc"
+    assert t.offer(ONE.replace("100", "\"#11BBff\"").replace("25", "\"#000000\""), 0, false)
+    t.step(1)
+    assert t.text("ms") == "#11bbff" && !t.panel().parts[0].less
+}

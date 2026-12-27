@@ -1,0 +1,131 @@
+namespace blood_types
+
+fn quote(s: str) -> str { std.json.encode<str>(s) }
+fn nullable(s: str) -> str { if s.is_empty() { "null" } else { quote(s) } }
+fn pair(key: str, value: str) -> str { "${quote(key)}:$value" }
+fn object(items: Vec<str>) -> str { "{${std.text.join(items, ",")}}" }
+fn array(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+fn Dial.json(d: Dial, v: Reading) -> str {
+    match d.kind {
+        "number" => std.json.encode<f32>(v.num)
+        "boolean" => if v.code == 1 { "true" } else { "false" }
+        _ => quote(d.label(v))
+    }
+}
+fn Dial.definition(d: Dial) -> str {
+    let items: Vec<str> = [pair("type", quote(d.kind)), pair("original", d.json(d.original))]
+    if d.low is .Some(lo) { items.push(pair("min", std.json.encode<f32>(lo))) }
+    if d.high is .Some(hi) { items.push(pair("max", std.json.encode<f32>(hi))) }
+    if d.kind == "choice" { items.push(pair("choices", array([quote(c) for c in d.choices]))) }
+    pair(d.name, object(items))
+}
+
+fn BloodTypes.state(t: BloodTypes, mut items: Vec<str>, none: bool) {
+    let mix: Vec<str> = []
+    let kept: Vec<str> = []
+    let amount: Vec<str> = []
+    for i in 0..t.round.parts.len() {
+        let source = if none { ORIGINAL } else { t.source(i) }
+        let id = t.round.parts[i].id.clone()
+        mix.push(pair(id, quote(t.round.id(source))))
+        if !none && t.round.parts[i].kept {
+            kept.push(quote(id))
+            let step = t.round.parts[i].step
+            if step != 2 { amount.push(pair(id, ["0.4", "0.7", "1", "1.4", "1.8"][step])) }
+        }
+    }
+    items.push(pair("mix", object(mix)))
+    items.push(pair("kept", array(kept)))
+    items.push(pair("amount", object(amount)))
+}
+
+fn BloodTypes.saved_values(t: BloodTypes) -> str {
+    let landed = t.values(t.current, false)
+    let items: Vec<str> = []
+    for i in 0..t.held.len() {
+        let v = t.held[i]
+        if !v.same(t.dials[i].original) || !v.same(landed[i]) {
+            items.push(pair(t.dials[i].name, t.dials[i].json(v)))
+        }
+    }
+    if !t.late.is_empty() && (std.json.Value.parse(t.late) ?? std.json.Value.Null) is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if t.find(keys[i]).is_none() { items.push(pair(keys[i], values[i].encode())) }
+        }
+    }
+    object(items)
+}
+
+/// The whole live.json document. Pass Unix milliseconds, or zero on exit.
+pub fn BloodTypes.live(t: BloodTypes, game: str, at: u64) -> str {
+    let items: Vec<str> = ["\"version\":1", "\"engine\":\"bones\"", pair("game", quote(game)), "\"at\":$at",
+        pair("round", nullable(t.round_id)), "\"moment\":${t.moment}", pair("take", quote(t.round.id(t.current))),
+        "\"fresh\":${t.fresh}", pair("needs_restart", nullable(t.needs_restart)), pair("dials", object([d.definition() for d in t.dials]))]
+    t.state(mut items, false)
+    if !t.held.is_empty() { items.push(pair("held", t.saved_values())) }
+    if !t.resume.is_empty() { items.push(pair("resume", t.resume)) }
+    if t.reason.is_empty() { items.push("\"error\":null") }
+    else { items.push(pair("error", object([pair("round", nullable(t.refused)), pair("reason", quote(t.reason))]))) }
+    object(items)
+}
+
+fn short_note(s: str) -> str {
+    let n = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let c = std.text.decode_char(s, i)
+        n += if c.c > 65535 { 2 } else { 1 }
+        if n > 500 { break }
+        i += c.len
+    }
+    s[0..i].clone()
+}
+
+/// One JSON line without a newline. Empty if the action cannot be sent. The transport assigns seq.
+/// A session is 1 to 64 ASCII letters, digits, underscores or hyphens.
+pub fn BloodTypes.reply(mut t: BloodTypes, action: str, note: str, session: str, at: u64, seq: u64) -> str {
+    if !t.order.is_empty() || !(action == "use" || action == "more" || action == "none") { return "" }
+    let message = short_note(note.trim())
+    if t.round_id.is_empty() && (action != "more" || message.is_empty()) { return "" }
+    let none = action == "none" || (action == "use" && t.current == ORIGINAL && t.held.is_empty())
+    let chosen = if none { "none" } else { action.clone() }
+    let items: Vec<str> = ["\"version\":1", "\"seq\":$seq", pair("session", quote(session)), "\"at\":$at",
+        pair("round", nullable(t.round_id)), pair("action", quote(chosen)), pair("note", quote(message)), "\"blind\":${t.revealed}"]
+    t.state(mut items, none)
+    let values: Vec<str> = []
+    let originals: Vec<str> = []
+    let answer = t.values(if none { ORIGINAL } else { MIX }, !none)
+    for k in t.round.tracks {
+        let i = k.dial
+        values.push(pair(t.dials[i].name, t.dials[i].json(answer[i])))
+        originals.push(pair(t.dials[i].name, t.dials[i].json(t.dials[i].original)))
+    }
+    let seconds: Vec<str> = []
+    if !t.round_id.is_empty() {
+        for i in 0..t.round.count() {
+            let slot = t.round.slot(i)
+            seconds.push(pair(t.round.id(slot), std.json.encode<f64>(t.seconds[slot].round())))
+        }
+    }
+    items.push(pair("values", object(values)))
+    items.push(pair("originals", object(originals)))
+    items.push(pair("seconds", object(seconds)))
+    if none {
+        let picked = t.revealed
+        t.current = ORIGINAL
+        t.release()
+        t.revealed = picked // a change of mind is still about the version that was picked blind
+        t.apply()
+    }
+    t.sent = chosen
+    t.sent_at = at
+    t.seq = 0
+    object(items)
+}
+
+/// Acknowledge the matching answer only. A late receipt cannot mark a newer answer read.
+pub fn BloodTypes.delivered(mut t: BloodTypes, at: u64, seq: u64) {
+    if !t.sent.is_empty() && t.sent_at == at && seq > 0 { t.seq = seq }
+}
+pub fn BloodTypes.cursor(mut t: BloodTypes, seq: u64) { t.read_to = seq }

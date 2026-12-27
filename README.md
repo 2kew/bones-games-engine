@@ -346,6 +346,7 @@ build/model_demo guide recipes      # teaches the language
 - **[bench](engine/bench/README.md)**: tasks, runs and the tables that say who plays better: [the guide](docs/BENCH.md). `tools/bones players` finds faults with players of the same kind: [Players](docs/PLAYERS.md).
 - **[pilot](engine/pilot/README.md)** and **[tester](engine/tester/README.md)**: how these programs learn the keys, find their way and prove a fault. They need no process, so a page can use them too.
 - **[hotload](engine/hotload/README.md)**: swaps the code of a running game in 0.2 to 0.4 s and keeps its state.
+- **[Blood Types](engine/blood_types/README.md)** lets you try changes while playing. Keep the pause from A and the sparks from B, then send your agent the mix.
 
 ## How agents work with it
 
@@ -437,7 +438,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-73 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+74 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -447,9 +448,9 @@ The package READMEs name further limits.
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `ui` `sprite` `art` `draw` `style` `puppet` `letters` `lines` `seq` `theatre` |
-| Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
+| Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `blood_types` `episode` `bench` `pilot` `tester` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 31 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 32 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

@@ -1,0 +1,320 @@
+namespace blood_types
+
+fn Round.slot(r: Round, i: u64) -> u64 {
+    if i < r.versions.len() { i } else if i == r.versions.len() { ORIGINAL } else { YOURS }
+}
+fn Round.count(r: Round) -> u64 { r.versions.len() + if r.based { 2 } else { 1 } }
+fn Round.id(r: Round, i: u64) -> str {
+    if i == ORIGINAL { "original" } else if i == YOURS { "yours" } else { r.versions[i].id.clone() }
+}
+fn Round.lookup(r: Round, id: str) -> Option<u64> {
+    for i in 0..r.count() { if r.id(r.slot(i)) == id { return .Some(r.slot(i)) } }
+    .None
+}
+fn Round.name(r: Round, i: u64) -> str {
+    if i == ORIGINAL { "Original" } else if i == YOURS { "What you had" } else if i == MIX { "Your mix" } else { r.versions[i].name.clone() }
+}
+
+fn Track.raw(k: Track, d: Dial, source: u64) -> Reading {
+    if source == ORIGINAL { return d.original }
+    if source < ORIGINAL && k.set[source] is .Some(v) { return v }
+    k.base ?? d.original
+}
+
+fn Track.scaled(k: Track, d: Dial, source: u64, step: u64) -> Reading {
+    let v = k.raw(d, source)
+    if step == 2 || d.kind != "number" { return v }
+    // Scale the two decimal values seen by the agent, rounding only at the end.
+    let start = limit_value(d.original.num)
+    let moved = start + (limit_value(v.num) - start) * AMOUNTS[step]
+    let x = moved.clamp((d.low ?? -std.f32.MAX).to_f64(), (d.high ?? std.f32.MAX).to_f64())
+    Reading { num: if d.whole { x.round().to_f32() } else { x.to_f32() } }
+}
+
+// Do the decimal conversions once per round, never while drawing the marks.
+fn Round.prepare_marks(mut r: Round, t: BloodTypes) {
+    for k in r.tracks {
+        if k.part >= r.parts.len() || t.dials[k.dial].kind != "number" { continue }
+        for i in 0..r.count() {
+            let from = r.slot(i)
+            if from == ORIGINAL || k.raw(t.dials[k.dial], from).same(t.dials[k.dial].original) { continue }
+            let values: [f32; 5] = [0.0; 5]
+            for j in 0..5 { values[j] = k.scaled(t.dials[k.dial], from, j).num }
+            if values[0] == values[4] { continue }
+            let m = r.parts[k.part].marks[from]
+            let d = t.dials[k.dial]
+            if !m.rises && !m.falls && !d.lower.is_empty() { m.words = .Some(k.dial) }
+            if m.words is .Some(first) && (t.dials[first].lower != d.lower || t.dials[first].higher != d.higher) { m.words = .None }
+            if values[0] < values[4] { m.rises = true } else { m.falls = true }
+            if !d.name.ends_with("_ms") { m.ms = false }
+            for j in 0..4 { if values[j] != values[j + 1] { m.changes[j] = true } }
+            r.parts[k.part].marks[from] = m
+        }
+    }
+}
+
+fn Marks.reversed(m: Marks) -> bool { m.falls && !m.rises }
+// When rounding or a limit gives several marks the version's own values, show amount 1.
+fn Marks.prefer_middle(m: Marks, step: u64) -> u64 {
+    for i in std.num.min(step, 2u64)..std.num.max(step, 2u64) {
+        if m.changes[i] { return step }
+    }
+    2
+}
+fn Marks.next(m: Marks, step: u64, by: i32) -> Option<u64> {
+    if by == 0 { return .None }
+    let i = step
+    if (by > 0) != m.reversed() {
+        while i < 4 {
+            if m.changes[i] { return .Some(i + 1) }
+            i += 1
+        }
+    } else {
+        while i > 0 {
+            i -= 1
+            if m.changes[i] { return .Some(i) }
+        }
+    }
+    .None
+}
+
+// MIX is the developer's own version. In a reply only, Original brings the keeps back.
+fn BloodTypes.values(t: BloodTypes, slot: u64, answer: bool) -> Vec<Reading> {
+    let result = [d.original for d in t.dials]
+    let own = slot == MIX
+    if own && !t.held.is_empty() {
+        for i in 0..t.held.len() { result[i] = t.held[i] }
+        return result
+    }
+    let current = if own { t.current } else { slot }
+    if current == ORIGINAL && !answer { return result }
+    for k in t.round.tracks {
+        let from = current
+        let step = 2u64
+        if own && k.part < t.round.parts.len() && t.round.parts[k.part].kept {
+            from = t.round.parts[k.part].from
+            step = t.round.parts[k.part].step
+        }
+        result[k.dial] = k.scaled(t.dials[k.dial], from, step)
+    }
+    result
+}
+fn same_values(a: [Reading], b: [Reading]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !a[i].same(b[i]) { return false } }
+    true
+}
+fn BloodTypes.showing(t: BloodTypes) -> u64 { if t.order.is_empty() { MIX } else { t.order[t.at] } }
+fn BloodTypes.apply(mut t: BloodTypes) {
+    let values = t.values(t.showing(), false)
+    for i in 0..t.dials.len() { t.dials[i].now = values[i] }
+    t.revision += 1
+}
+
+// A type that leaves an entire part alone gets that part from the base.
+fn Round.source(r: Round, i: u64, slot: u64) -> u64 {
+    if slot < ORIGINAL && !r.parts[i].touched[slot] {
+        return if r.based { YOURS } else { ORIGINAL }
+    }
+    slot
+}
+fn BloodTypes.source(t: BloodTypes, i: u64) -> u64 {
+    if t.round.parts[i].kept { return t.round.parts[i].from }
+    if !t.held.is_empty() {
+        for source in [ORIGINAL, YOURS] {
+            if source == YOURS && !t.round.based { continue }
+            let matches = true
+            for k in t.round.tracks {
+                if k.part == i && !t.held[k.dial].same(k.raw(t.dials[k.dial], source)) { matches = false }
+            }
+            if matches { return source }
+        }
+    }
+    t.round.source(i, t.current)
+}
+
+fn BloodTypes.release(mut t: BloodTypes) {
+    t.held.clear()
+    t.late = ""
+    t.fresh = false
+    t.revealed = false
+}
+
+/// Zero-based slot in panel order, even in a blind test.
+pub fn BloodTypes.go(mut t: BloodTypes, index: u64) {
+    if t.round_id.is_empty() { return }
+    if !t.order.is_empty() {
+        if index >= t.order.len() { return }
+        t.at = index
+    } else {
+        if index >= t.round.count() { return }
+        t.current = t.round.slot(index)
+        t.release()
+    }
+    t.apply()
+}
+
+/// Step forward or back. Either direction starts with the requested first type.
+pub fn BloodTypes.step(mut t: BloodTypes, by: i32) {
+    if t.round_id.is_empty() || by == 0 { return }
+    let i = t.at
+    let n = t.order.len()
+    if n == 0 {
+        if t.fresh { t.go(t.round.start); return }
+        n = t.round.count()
+        for j in 0..n { if t.round.slot(j) == t.current { i = j } }
+    }
+    t.go(if by > 0 { (i + 1) % n } else { (i + n - 1) % n })
+}
+
+fn BloodTypes.editable(t: BloodTypes, i: u64) -> bool { t.order.is_empty() && t.held.is_empty() && i < t.round.parts.len() }
+fn BloodTypes.can_keep(t: BloodTypes, i: u64) -> bool {
+    t.editable(i) && (t.round.parts[i].kept || t.round.parts[i].touched.any({ on => on }))
+}
+fn BloodTypes.can_scale(t: BloodTypes, i: u64) -> bool {
+    if !t.editable(i) || t.current == ORIGINAL { return false }
+    let from = t.source(i)
+    for k in t.round.tracks {
+        if k.part == i && t.dials[k.dial].kind == "number" && !k.raw(t.dials[k.dial], from).same(t.dials[k.dial].original) { return true }
+    }
+    false
+}
+
+fn BloodTypes.set_part(mut t: BloodTypes, index: u64, from: u64, kept: bool, step: u64) {
+    t.round.parts[index].from = from
+    t.round.parts[index].kept = kept
+    t.round.parts[index].step = step
+    t.revealed = false
+    t.apply()
+}
+
+/// Toggle a part's keep. Releasing it also resets its amount.
+pub fn BloodTypes.keep(mut t: BloodTypes, index: u64) {
+    if !t.can_keep(index) { return }
+    t.set_part(index, t.source(index), !t.round.parts[index].kept, 2)
+}
+
+/// Keep a part from a panel slot, even while Original plays. The same source keeps its amount.
+pub fn BloodTypes.take(mut t: BloodTypes, part: u64, slot: u64) {
+    if !t.can_keep(part) || slot >= t.round.count() { return }
+    let from = t.round.source(part, t.round.slot(slot))
+    if t.round.parts[part].kept && t.round.parts[part].from == from { return }
+    t.set_part(part, from, true, 2)
+}
+
+fn BloodTypes.marks(t: BloodTypes, part: u64) -> Marks {
+    if !t.can_keep(part) { return Marks {} }
+    let m = t.round.parts[part].marks[t.source(part)]
+    // Original still describes a kept part, but neither direction can move.
+    if t.current == ORIGINAL { m.changes = [false; 4] }
+    m
+}
+
+/// Turn left (−1) or right (+1) to the next different value and keep it.
+pub fn BloodTypes.turn(mut t: BloodTypes, part: u64, by: i32) {
+    if part >= t.round.parts.len() { return }
+    let marks = t.marks(part)
+    let .Some(step) = marks.next(t.round.parts[part].step, by) else { return }
+    t.set_part(part, t.source(part), true, marks.prefer_middle(step))
+}
+
+/// One step less or more, keeping the part at the new amount.
+pub fn BloodTypes.nudge(mut t: BloodTypes, index: u64, by: i32) {
+    if !t.can_scale(index) || by == 0 { return }
+    let old = t.round.parts[index].step
+    if (by < 0 && old == 0) || (by > 0 && old == 4) { return }
+    t.set_part(index, t.source(index), true, if by < 0 { old - 1 } else { old + 1 })
+}
+
+@derive(Copy) pub struct Activity {
+    pub visible: bool = true
+    pub typing: bool = false
+    pub input: bool = false
+}
+/// Count elapsed seconds while playing. Set typing while the panel has the keyboard.
+pub fn BloodTypes.play(mut t: BloodTypes, dt: f32, activity: Activity) {
+    if !dt.is_finite() || dt < 0.0 { return }
+    if activity.input { t.idle = 0.0 }
+    let count = std.f64.min(dt.to_f64(), 20.0 - t.idle)
+    t.idle += count
+    if !activity.visible || activity.typing || t.round_id.is_empty() { return }
+    let source = t.showing()
+    if source == MIX && !t.held.is_empty() { return }
+    let i = if source == MIX { t.current } else { source }
+    t.seconds[i] += count
+}
+
+// Include the original, then the developer's mix if distinct, then the current and most played types.
+fn BloodTypes.comparison(t: BloodTypes, mut omitted: Vec<LeftOut>) -> Vec<u64> {
+    let list: Vec<u64> = [ORIGINAL]
+    let left: Vec<u64> = [i for i in 0..t.round.versions.len()]
+    if !t.held.is_empty() || t.current == YOURS || (t.current != ORIGINAL && t.round.parts.any({ p => p.kept })) {
+        if !same_values(t.values(MIX, false), t.values(ORIGINAL, false)) { list.push(MIX) }
+    }
+    while !left.is_empty() {
+        let best = 0u64
+        for j in 0..left.len() {
+            if left[j] == t.current || (left[best] != t.current && t.seconds[left[j]] > t.seconds[left[best]]) { best = j }
+        }
+        let slot = left[best]
+        let v = t.values(slot, false)
+        let twin = ""
+        for i in list {
+            if same_values(v, t.values(i, false)) { twin = t.round.name(i); break }
+        }
+        if twin.is_empty() && list.len() < 4 { list.push(slot) }
+        else { omitted.push(LeftOut { name: t.round.name(slot), twin }) }
+        left = [i for i in left if i != slot]
+    }
+    list
+}
+
+/// Start a comparison with a repeatable shuffle. The panel cannot send a reply until pick or cancel.
+@overflow(wrap) pub fn BloodTypes.blind(mut t: BloodTypes, seed: u32) {
+    if t.round_id.is_empty() || !t.order.is_empty() { return }
+    let omitted: Vec<LeftOut> = []
+    let list = t.comparison(mut omitted)
+    if list.len() < 2 { return }
+    // Adjacent small seeds give almost the same high bits on the first draw.
+    let state = seed
+    for _ in 0..3 { state = state * 1664525 + 1013904223 }
+    let n = list.len()
+    while n > 1 {
+        state = state * 1664525 + 1013904223
+        let j = (state.to_u64() * n) >> 32
+        n -= 1
+        let x = list[j]
+        list[j] = list[n]
+        list[n] = x
+    }
+    t.order = list
+    t.omitted = omitted
+    t.fresh = false
+    t.at = 0
+    t.revealed = false
+    t.apply()
+}
+pub fn BloodTypes.cancel_blind(mut t: BloodTypes) {
+    if t.order.is_empty() { return }
+    t.order.clear()
+    t.apply()
+}
+/// Reveal the chosen version. Sending an answer is a separate action.
+pub fn BloodTypes.pick(mut t: BloodTypes) {
+    if t.order.is_empty() { return }
+    let picked = t.showing()
+    t.revealed_badge = t.badge()
+    t.revealed_order = std.mem.take(mut t.order)
+    t.freed = 0
+    if picked != MIX {
+        t.current = picked
+        t.release()
+        for p in mut t.round.parts {
+            if p.kept { t.freed += 1 }
+            p.kept = false
+            p.step = 2
+        }
+    }
+    t.revealed = true
+    t.apply()
+}

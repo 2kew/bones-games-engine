@@ -1,0 +1,35 @@
+namespace fuzz
+
+const BLOOD_TYPES: [str; 2] = ["blood_types/round", "blood_types/live"]
+const ROUND: str = r#"{"version":1,"id":"r1","parts":[{"id":"pause","name":"Pause","dials":["ms"]}],"takes":[{"id":"hard","name":"Hard","set":{"ms":90}}],"base":{"ms":25}}"#
+
+fn blood_types_game() -> blood_types.BloodTypes {
+    let t = blood_types.BloodTypes {}
+    assert t.number("ms", 0.0, .Some(0.0), .Some(250.0))
+    t
+}
+fn blood_types_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    if name == "blood_types/round" { return (true, of([ROUND])) }
+    let t = blood_types_game()
+    assert t.offer(ROUND, 0, true)
+    t.step(1)
+    t.nudge(0, 1)
+    (true, of([t.live("Game", 0)]))
+}
+fn blood_types_call(name: str, b: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(b)
+    let t = blood_types_game()
+    let round = if name == "blood_types/round" { text.clone() } else { ROUND }
+    if name == "blood_types/live" && !t.restore(text, "Game") { return told("No saved place for this game.") }
+    if !t.offer(round, 0, true) {
+        t.poll(3000)
+        if !t.round_id.is_empty() || t.num("ms") != 0.0 { return "A refused round changed a dial." }
+        return told(if t.reason.is_empty() { "No complete round to read." } else { t.reason.clone() })
+    }
+    if name == "blood_types/round" { t.step(1) }
+    let live = t.live("Game", 0)
+    let next = blood_types_game()
+    if !next.restore(live, "Game") || !next.offer(round, 0, true) { return "Lost the saved round." }
+    if t.num("ms") != next.num("ms") { return "A saved dial changed on reload." }
+    ""
+}

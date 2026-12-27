@@ -1,0 +1,62 @@
+namespace blood_types
+
+test "the last complete answer counts even without a newline, before torn text or a damaged character" {
+    let f = Files {}
+    let line = r#"{"version":1,"action":"more","round":null,"note":"help","seq":8}"#
+    f.history(line)
+    assert f.next == 9
+    let b = std.bytes.of_str("$line\n{\"seq\":17}\n{\"seq\":23,\"note\":\"")
+    b.push(226)
+    f.history(b)
+    assert f.next == 9
+    f.history("{")
+    assert f.next == 1
+}
+
+test "a torn tail longer than a block asks for earlier bytes" {
+    let f = Files {}
+    let b = Vec.filled(131072, 32u8)
+    f.history(b)
+    assert f.skip == 65536 && f.next == 0
+    b[98200] = 10
+    f.history(b)
+    assert f.skip == 65536 + 131072 - 98200 && f.next == 0
+    let empty = Vec.filled(131072, 10u8)
+    let old = f.skip
+    f.history(empty)
+    assert f.skip == old + 131072 && f.next == 0
+}
+
+test "a new round is reported once, never in pieces" {
+    let f = Files {}
+    f.changed("{\"id\":1}")
+    assert f.round == "{\"id\":1}" && f.startup
+    f.round = ""
+    f.changed("{\"id\":1}")
+    assert f.round == "" && !f.startup
+    f.changed("{\"id\":2")
+    assert f.round == "" && f.seen == "{\"id\":2"
+    f.changed("{\"id\":2}")
+    assert f.round == "{\"id\":2}" && !f.startup
+}
+
+test "a torn cursor leaves the last one alone, a refusal gives the game the letter" {
+    let f = Files {}
+    assert f.response("{\"seq\":4}", true) == 4
+    let _ = f.response("{\"seq\":0", true)
+    assert f.read == 4
+    let _ = f.response("{\"refused\":\"hello\",\"reason\":\"bad amount\"}", false)
+    assert f.refused == "hello" && f.reason == "bad amount" && f.read == 4
+}
+
+test "only the answer gets a number, even with a dial called seq" {
+    let line = r#"{"values":{"seq":0},"note":"\"seq\":0","seq":0}"#
+    assert numbered(line, 39) == r#"{"values":{"seq":0},"note":"\"seq\":0","seq":39}"#
+    assert numbered("{\"at\":9}", 1) == "{\"seq\":1,\"at\":9}"
+}
+
+test "off does no work and keeps no letters" {
+    let f = Files {}
+    provide { plat.Plat } { f.send("{\"seq\":0}", 1) }
+    assert f.pending() == 0 && !f.due(0, 1)
+}

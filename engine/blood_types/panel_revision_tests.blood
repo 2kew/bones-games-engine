@@ -1,0 +1,432 @@
+namespace blood_types
+
+fn Overlay.page(o: Overlay, p: Panel) -> Sheet {
+    let c = ui.Canvas.new()
+    c.begin(1280.0, 720.0)
+    let s = Sheet {}
+    s.contents(mut c, o, p)
+    s.answers(mut c, o, p)
+    s
+}
+test "the rows keep their letters even when every part comes from A" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.show(t)
+    for i in 0..6u64 {
+        t.take(i, 0)
+        let p = t.panel()
+        let s = o.page(p)
+        let chips = [m.text.clone() for m in s.marks if m.r.x == 6.0 && !m.text.is_empty()]
+        assert std.text.join(chips, " ") == "A B C D O Y"
+        assert s.marks.any({ m => m.text == p.badge && m.r.x == 0.0 && m.r.w == 24.0 })
+    }
+}
+test "an open part takes a letter even from the marks, a folded part plays it" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 31)
+    o.tap(mut t, 4)
+    assert t.panel().current() == "B" && t.panel().parts[1].ch == "A"
+    assert o.strip_text(t.panel(), false) == "Hit 2. You changed Contact part 1."
+    assert o.page(t.panel()).marks.any({ m => m.text == "You are playing B, Hit 2, with your changes." })
+    o.tap(mut t, 48)
+    assert o.page(t.panel()).marks.any({ m => m.text == "You are playing C, Hit 3, with your changes." })
+    o.tap(mut t, 47)
+    o.tap(mut t, app.KEY_UP)
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.folded
+    o.tap(mut t, 7)
+    assert t.panel().current() == "D" && t.panel().parts[1].ch == "A"
+}
+test "Adjust parts fits a three line question sideways and a clipped button still answers" {
+    let t = panel_round()
+    let three = PANEL_ROUND.replace("one", "three").replace("30}}", r#"30}},{"id":"third","name":"Light","set":{"pause_ms":5}}"#)
+    assert t.offer(three, 1, false)
+    t.round.ask = "What should a sword hit feel like? Try one cut, then tap twice. Keep the parts you want to feel again."
+    t.round.versions[0].say = "You draw back, then the blade sticks with a thud. They crumple almost on the spot."
+    t.go(0)
+    let o = Overlay.new()
+    o.touch = true
+    o.show(t)
+    for cut in [false, true] {
+        if cut { o.refusal = "This answer belongs to an earlier round. Your agent has already read it and sent these versions. Choose one of them, or say again what to change." }
+        o.layout(t, 932.0, 430.0)
+        let at = o.locate(.Adjust)
+        if cut { assert at.h < 47.99 * o.scale }
+        else { assert at.h >= 47.99 * o.scale }
+        let i = app.Input.new()
+        finger(mut i, app.EV_TOUCH_DOWN, 2, at)
+        finger(mut i, app.EV_TOUCH_UP, 2, at)
+        o.input(mut t, i, ui.Pad.new(), 0.016)
+        assert o.adjust
+        o.home(t.panel())
+    }
+}
+test "a phone explains a refusal above the returned comment" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.touch = true
+    o.show(t)
+    o.action = "use"
+    o.answered(true)
+    o.delivery(0, 0, r#"{"note":"Less shake"}"#, "Wrong round.")
+    let s = o.page(t.panel())
+    assert o.comment && o.note == "Less shake"
+    assert s.marks.any({ m => m.text == REFUSED }) && s.marks.any({ m => m.text == "Wrong round." })
+}
+test "a switch from the game dismisses the receipt and follows the new controls" {
+    let t = panel_round()
+    t.go(1)
+    let o = Overlay.new()
+    o.show(t)
+    o.action = "use"
+    o.answered(true)
+    o.layout(t, 1280.0, 720.0)
+    o.point(mut t, 1.0, 1.0)
+    assert o.open && !o.captured
+    o.tap(mut t, 47)
+    assert !o.receipt && o.focus == .Go(0)
+    o.show(t)
+    o.tap(mut t, 30)
+    assert o.focus == .Marks
+    o.point(mut t, 1.0, 1.0)
+    o.tap(mut t, 47)
+    assert t.panel().original && o.focus == .Source
+}
+test "without a round a pad only offers Close and a keyboard needs a note" {
+    let t = BloodTypes {}
+    let o = Overlay.new()
+    o.controller = true
+    o.show(t)
+    let p = t.panel()
+    assert o.focus == .Panel && !o.stops(p).contains(Press.Send)
+    assert o.page(p).marks.any({ m => m.text == "Typing needs a keyboard." })
+    o.controller = false
+    o.show(t)
+    o.tap(mut t, app.KEY_TAB)
+    assert o.focus == .Send
+    let pad = ui.Pad.new()
+    pad.hit[ui.PAD_LEFT.to_u64()] = true
+    o.input(mut t, app.Input.new(), pad, 0.0)
+    assert o.focus == .Panel && o.open && o.action.is_empty()
+    o.controller = false
+    o.show(t)
+    for text in ["", " ", "Less shake"] {
+        o.note = text.clone()
+        let s = o.page(p)
+        assert s.marks.any({ m => m.border == 1.0 && m.r.w == s.w && m.fill == (if text.trim().is_empty() { PAPER } else { INK }) })
+    }
+}
+test "a switch from two lines to none or Original keeps Adjust parts still" {
+    let t = panel_round()
+    t.round.versions[0].say = "You draw back, then the blade sticks with a thud. They crumple almost on the spot."
+    let o = Overlay.new()
+    o.show(t)
+    let top = 0.0f32
+    for n in 0..3u64 {
+        t.go(n)
+        o.layout(t, 1280.0, 720.0)
+        if n == 0 { top = o.locate(.Adjust).y }
+        assert o.locate(.Adjust).y == top
+    }
+}
+test "Values stays open without marks, and identical parts do not count towards setting every part" {
+    let t = BloodTypes {}
+    assert t.boolean("ring", false)
+    assert t.boolean("echo", false)
+    assert t.offer(r#"{"version":1,"id":"r","parts":[{"id":"ring","name":"Ring","dials":["ring"]},{"id":"echo","name":"Echo","dials":["echo"]}],"takes":[{"id":"loud","name":"Loud","set":{"ring":true}}]}"#, 0, false)
+    t.go(0)
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 30)
+    assert o.stops(t.panel()).contains(Press.Values)
+    o.tap(mut t, app.KEY_UP)
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.values && o.page(t.panel()).marks.any({ m => m.text == t.panel().parts[0].value })
+    o.tap(mut t, 31)
+    assert o.page(t.panel()).marks.any({ m => m.text == t.panel().parts[1].value })
+    t.keep(0)
+    assert o.strip_text(t.panel(), false) == ALL_SET
+    o.home(t.panel())
+    assert o.page(t.panel()).marks.any({ m => m.text == ALL_SET })
+}
+test "clicking again while typing keeps the insertion point" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.show(t)
+    o.note = "Less shake"
+    o.write()
+    o.tap(mut t, app.KEY_LEFT)
+    o.layout(t, 1280.0, 720.0)
+    let r = o.locate(.Note)
+    o.point(mut t, r.cx(), r.cy())
+    assert o.caret == 9
+}
+test "focus follows changes of device and messages without sending an unseen answer" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.show(t)
+    o.layout(t, 430.0, 932.0)
+    o.select(.Go(5))
+    o.layout(t, 430.0, 932.0)
+    let pad = ui.Pad.new()
+    pad.hit[ui.PAD_X.to_u64()] = true
+    o.input(mut t, app.Input.new(), pad, 0.016)
+    o.layout(t, 430.0, 932.0)
+    assert o.locate(o.focus).h >= 47.99 * o.scale
+    t.needs_restart = "another"
+    o.input(mut t, app.Input.new(), ui.Pad.new(), 0.016)
+    o.layout(t, 430.0, 932.0)
+    assert o.locate(o.focus).h >= 47.99 * o.scale
+    o.select(.Send)
+    o.layout(t, 430.0, 932.0)
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.action.is_empty() && o.focus == .Note && o.typing()
+    o.tap(mut t, app.KEY_ESCAPE)
+    o.layout(t, 1280.0, 720.0)
+    o.write()
+    o.note = "Still here"
+    o.layout(t, 430.0, 932.0)
+    assert o.comment && o.typing() && o.note == "Still here"
+    assert o.targets.any({ h => h.press == .Send })
+}
+test "Undo is absent before a turn" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 30)
+    assert !o.stops(t.panel()).contains(Press.Undo)
+}
+test "the result names the source of the change" {
+    let t = BloodTypes {}
+    assert t.number("pause_ms", 0.0, .None, .None)
+    assert t.words("pause_ms", "shorter", "longer")
+    assert t.offer(PANEL_ROUND, 0, false)
+    t.go(1)
+    t.turn(0, 1)
+    assert t.panel().parts[0].result() == "A bit longer than in B."
+}
+test "Choose Original says the parts are put aside" {
+    let t = panel_round()
+    t.go(1)
+    t.keep(0)
+    t.go(2)
+    assert Overlay.new().page(t.panel()).marks.any({ m => m.text == "Without the parts you set." })
+}
+test "a summary leaves a gap before a rule or the next sentence" {
+    let t = many_parts()
+    t.take(0, 0)
+    let o = Overlay.new()
+    o.show(t)
+    for receipt in [false, true] {
+        o.receipt = receipt
+        let s = o.page(t.panel())
+        let end = 0.0f32
+        for m in s.marks {
+            if m.text == "Everything else" { end = m.r.bottom() }
+            if end > 0.0 && (m.fill == LINE || m.text.contains("Changed your mind")) {
+                assert m.r.y - end >= 8.0
+                break
+            }
+        }
+        assert end > 0.0
+    }
+}
+
+test "a letter plays the version when the open part has no sources" {
+    let t = BloodTypes {}
+    for name in ["swing", "sound"] { assert t.number(name, 0.0, .None, .None) }
+    assert t.offer("""
+        {"version":1,"id":"same","parts":[{"id":"swing","name":"Swing","dials":["swing"]},
+        {"id":"sound","name":"Sound","dials":["sound"]}],"base":{"swing":5},"takes":[
+        {"id":"one","name":"First","set":{"swing":1}},{"id":"two","name":"Second","set":{"swing":2}},
+        {"id":"three","name":"Third","set":{"swing":3}},{"id":"four","name":"Fourth","set":{"swing":4}}]}
+        """, 0, true)
+    let o = Overlay.new()
+    o.show(t)
+    assert !t.panel().parts[1].can_keep
+    for key in [4u32, 5, 6, 7, 18, 28] {
+        o.tap(mut t, 31)
+        o.tap(mut t, key)
+        assert t.panel().current() == ui.key_name(key) && t.panel().keeps() == 0
+        o.layout(t, 1280.0, 720.0)
+        assert o.focus == .Part(1) && o.locate(o.focus).h > 0.0
+        o.tap(mut t, app.KEY_ENTER)
+        assert o.open && o.adjust && o.folded && o.focus == .Part(1)
+    }
+}
+test "a wheel or finger holds the scroll through a status change until focus moves" {
+    for wheel in [false, true] {
+        let t = many_parts()
+        t.go(0)
+        t.sent = "more"
+        t.seq = 1
+        let o = Overlay.new()
+        o.touch = true
+        o.show(t)
+        o.layout(t, 932.0, 430.0)
+        let i = app.Input.new()
+        let x = o.bounds.cx()
+        let y = o.bounds.cy()
+        if wheel {
+            i.mouse_x = x
+            i.mouse_y = y
+            i.apply(app.Event { kind: app.EV_WHEEL, y: -1.0 })
+        } else {
+            i.apply(app.Event { kind: app.EV_TOUCH_DOWN, code: 1, x, y })
+            i.apply(app.Event { kind: app.EV_TOUCH_MOVE, code: 1, x, y: y - 40.0 })
+            i.apply(app.Event { kind: app.EV_TOUCH_UP, code: 1, x, y: y - 40.0 })
+        }
+        o.input(mut t, i, ui.Pad.new(), 0.016)
+        o.layout(t, 932.0, 430.0)
+        let scrolled = o.scroll
+        assert scrolled > 20.0
+        let room = o.room
+        o.age = 30.0
+        o.layout(t, 932.0, 430.0)
+        assert o.room < room && o.scroll == scrolled
+        t.read_to = 1
+        o.layout(t, 932.0, 430.0)
+        assert o.scroll == scrolled
+        o.tap(mut t, app.KEY_DOWN)
+        o.layout(t, 932.0, 430.0)
+        assert o.focus == .Replay && o.scroll < 1.0
+    }
+}
+
+test "a tight sideways page keeps Adjust parts between the versions and the mix" {
+    let t = many_parts()
+    t.round.ask = "Where should the sword land, and how much should the knight give way?"
+    t.take(1, 0)
+    let o = Overlay.new()
+    o.touch = true
+    o.show(t)
+    o.layout(t, 932.0, 430.0)
+    let adjust = o.locate(.Adjust)
+    let last = o.locate(.Go(5))
+    assert adjust.h >= 47.99 * o.scale && adjust.y >= last.bottom()
+    assert adjust.y - last.bottom() < 5.0 * o.scale
+    assert o.locate(.Note).y - o.locate(.Use).bottom() < 3.0 * o.scale
+    t.round.ask = "What should a sword hit feel like? Try one cut, then tap twice. Keep the parts you want to feel again."
+    o.layout(t, 932.0, 430.0)
+    assert o.scroll == 0.0 && o.locate(.Adjust).h >= 47.99 * o.scale
+    o.select(.Go(5))
+    o.tap(mut t, app.KEY_DOWN)
+    assert o.focus == .Adjust
+    o.tap(mut t, app.KEY_DOWN)
+    assert o.focus == .Blind
+    o.tap(mut t, app.KEY_UP)
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.adjust
+}
+test "sideways every number of versions shows one whole Adjust parts above a long mix" {
+    let t = many_parts()
+    for i in 1..4u64 { t.take(i, 0) }
+    for rows in [6u64, 5, 4] {
+        assert t.panel().slots.len() == rows
+        let o = Overlay.new()
+        o.touch = true
+        o.show(t)
+        o.layout(t, 932.0, 430.0)
+        assert o.scroll == 0.0 && o.locate(.Adjust).h >= 47.99 * o.scale
+        assert o.locate(.Adjust).y - o.locate(.Go(rows - 1)).bottom() < 5.0 * o.scale
+        assert [h for h in o.targets if h.press == .Adjust].len() == 1
+        t.round.versions.pop()?
+    }
+}
+test "a limit below the middle ends the line there and the middle mark always stays" {
+    let t = BloodTypes {}
+    assert t.number("pause_ms", 0.0, .Some(-100.0), .None)
+    assert t.offer(PANEL_ROUND.replace("\"pause_ms\":80", "\"pause_ms\":-80"), 0, false)
+    t.go(0)
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 30)
+    o.tap(mut t, app.KEY_LEFT)
+    let p = t.panel()
+    assert p.parts[0].at == 1 && !p.parts[0].can_low
+    let empty = [m.r for m in o.page(p).marks if m.r.w == 8.0 && m.r.h == 8.0 && m.border == 2.0]
+    assert empty.len() == 2
+    // A saved amount may stand below the middle where neither way changes anything.
+    p.parts[0].can_high = false
+    assert o.page(p).marks.any({ m => m.r.w == 18.0 && m.r.h == 18.0 && m.border == 2.0 })
+}
+test "a limit one step past the middle has no extra mark beyond it" {
+    let t = BloodTypes {}
+    assert t.number("pause_ms", 0.0, .None, .Some(100.0))
+    assert t.offer(PANEL_ROUND, 0, false)
+    t.go(0)
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 30)
+    o.tap(mut t, app.KEY_RIGHT)
+    let p = t.panel()
+    assert p.parts[0].at == 3 && !p.parts[0].can_high
+    let s = o.page(p)
+    let empty = [m.r for m in s.marks if m.r.w == 8.0 && m.r.h == 8.0 && m.border == 2.0]
+    assert empty.len() == 2
+    for m in s.marks {
+        if m.r.w == 14.0 && m.r.h == 14.0 && m.fill == INK { assert empty[1].right() < m.r.x }
+    }
+}
+
+test "switching from pad to mouse or touch cannot send an answer hidden by Comment" {
+    for touch in [false, true] {
+        let t = many_parts()
+        let o = Overlay.new()
+        o.controller = true
+        o.show(t)
+        o.select(.Send)
+        o.layout(t, 430.0, 932.0)
+        let i = app.Input.new()
+        if touch {
+            finger(mut i, app.EV_TOUCH_DOWN, 1, o.bounds)
+            i.apply(app.Event { kind: app.EV_TOUCH_UP, code: 1, x: o.bounds.cx(), y: o.bounds.cy() - 20.0 })
+        } else { i.apply(app.Event { kind: app.EV_MOUSE_MOVE, x: 10.0, y: 10.0 }) }
+        o.input(mut t, i, ui.Pad.new(), 0.016)
+        o.layout(t, 430.0, 932.0)
+        assert o.focus == .Note && !o.targets.any({ h => h.press == .Send })
+        let pad = ui.Pad.new()
+        pad.hit[pad.yes.to_u64()] = true
+        o.input(mut t, app.Input.new(), pad, 0.016)
+        assert o.action.is_empty() && o.focus == .Send
+        // A tap can start and finish over the old Ask target before the phone redraws.
+        o.layout(t, 430.0, 932.0)
+        let send = o.locate(.Send)
+        i = app.Input.new()
+        finger(mut i, app.EV_TOUCH_DOWN, 2, send)
+        finger(mut i, app.EV_TOUCH_UP, 2, send)
+        o.input(mut t, i, ui.Pad.new(), 0.016)
+        assert o.action.is_empty() && o.focus == .Note
+    }
+}
+test "pad Back leaves the empty field on Close when there is no round" {
+    let t = BloodTypes {}
+    let o = Overlay.new()
+    o.show(t)
+    assert o.typing()
+    let pad = ui.Pad.new()
+    pad.hit[pad.no.to_u64()] = true
+    o.input(mut t, app.Input.new(), pad, 0.0)
+    assert o.open && !o.typing() && o.focus == .Panel && o.stops(t.panel()).contains(o.focus)
+}
+test "Your pick separates the last version from the omissions" {
+    let t = many_parts()
+    t.blind(8)
+    let o = Overlay.new()
+    o.show(t)
+    let blind = t.panel()
+    o.act(mut t, blind, .Pick)
+    assert o.reveal && !o.omitted.is_empty()
+    let p = t.panel()
+    let last = p.reveal[p.reveal.len() - 1].name
+    let s = o.page(p)
+    let end = 0.0f32
+    let next = 0.0f32
+    for m in s.marks {
+        if m.text == last { end = m.r.bottom() }
+        if m.text.contains("left out") { next = m.r.y }
+    }
+    assert end > 0.0 && next - end >= 8.0
+}

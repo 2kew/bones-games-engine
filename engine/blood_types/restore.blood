@@ -1,0 +1,92 @@
+namespace blood_types
+
+fn amount_step(o: std.json.Value, id: str) -> Option<u64> {
+    let .Some(v) = o.get_view(id) else { return .Some(2) }
+    let n = v.as_f64()?
+    for i in 0..5 { if n == AMOUNTS[i] { return .Some(i) } }
+    .None
+}
+fn source_id(id: str) -> bool { id == "original" || id == "yours" || valid_id(id) }
+
+// Keep only the saved place. In particular do not nest an entire live document on each restart.
+fn saved_place(v: std.json.Value) -> Option<str> {
+    if !valid_id(string_at(v, "round")) || !source_id(string_at(v, "take")) { return .None }
+    let mix = v.get_view("mix")?
+    let kept = v.get_view("kept")?
+    let amount = v.get_view("amount")?
+    if !mix.is_object() || !kept.is_array() || !amount.is_object() || mix.len() > 6 || kept.len() > 6 || amount.len() > 6 { return .None }
+    let seen = Set.new<str>()
+    for i in 0..kept.len() {
+        let id = kept.at_view(i)?.as_str()?
+        if !valid_id(id) || !seen.insert(id.clone()) || !source_id(string_at(mix, id)) || amount_step(amount, id).is_none() { return .None }
+    }
+    if mix is .Object { keys, values } {
+        for i in 0..keys.len() { if !valid_id(keys[i]) || !source_id(values[i].as_str()?) { return .None } }
+    }
+    if amount is .Object { keys, .. } {
+        for i in 0..keys.len() { if !seen.contains(keys[i]) { return .None } }
+    }
+    if v.get_view("held") is .Some(h) {
+        if !h.is_object() { return .None }
+        if h is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if !valid_dial(keys[i]) || !(values[i].is_str() || values[i].is_bool() || values[i].is_number()) { return .None }
+            }
+        }
+    }
+    let items: Vec<str> = []
+    for key in ["round", "take", "mix", "kept", "amount", "held", "fresh"] {
+        if v.get_view(key) is .Some(x) {
+            if key == "fresh" && !x.is_bool() { return .None }
+            items.push(pair(key, x.encode()))
+        }
+    }
+    .Some(object(items))
+}
+
+/// Before the first offer, remember a place belonging to this game. Preserve it through a main menu.
+pub fn BloodTypes.restore(mut t: BloodTypes, text: str, game: str) -> bool {
+    if !t.round_id.is_empty() || !fits(text) { return false }
+    let o = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }
+    if string_at(o, "engine") != "bones" || string_at(o, "game") != game ||
+        !(o.get_view("version") is .Some(v) && v.as_f64() == .Some(1.0)) { return false }
+    let place = if o.get_view("round") is .Some(r) && r.is_null() && o.get_view("resume") is .Some(p) { saved_place(p) } else { saved_place(o) }
+    let .Some(s) = place else { return false }
+    t.resume = s.clone()
+    t.revision += 1
+    true
+}
+
+fn BloodTypes.resume_place(mut t: BloodTypes) -> bool {
+    if t.resume.is_empty() { return false }
+    let o = std.json.Value.parse(t.resume) catch { std.json.Bad { .. } => return false }
+    if string_at(o, "round") != t.round_id { return false }
+    let .Some(current) = t.round.lookup(string_at(o, "take")) else { return false }
+    let .Some(mix) = o.get_view("mix") else { return false }
+    let .Some(kept) = o.get_view("kept") else { return false }
+    let .Some(amount) = o.get_view("amount") else { return false }
+    t.current = current
+    t.fresh = kept.len() == 0 && current >= ORIGINAL
+    if o.get_view("fresh") is .Some(x) { t.fresh = x.as_bool() ?? t.fresh }
+    for i in 0..kept.len() {
+        let .Some(v) = kept.at_view(i) else { continue }
+        let id = v.as_str() ?? ""
+        let .Some(source) = t.round.lookup(string_at(mix, id)) else { continue }
+        for p in mut t.round.parts {
+            if p.id == id {
+                p.kept = true
+                p.from = source
+                p.step = amount_step(amount, id) ?? 2
+            }
+        }
+    }
+    if o.get_view("held") is .Some(h) && h.len() > 0 {
+        let values = t.values(MIX, false)
+        for i in 0..t.dials.len() {
+            if h.get_view(t.dials[i].name) is .Some(value) { values[i] = t.dials[i].read(value) ?? values[i] }
+        }
+        t.held = values
+        t.late = h.encode()
+    }
+    true
+}

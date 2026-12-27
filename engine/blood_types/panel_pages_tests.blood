@@ -1,0 +1,217 @@
+namespace blood_types
+
+test "open, turn, try, turn again returns to the same part and Escape backs up one level" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.tap(mut t, 49)
+    assert o.focus == .Go(1)
+    o.tap(mut t, app.KEY_RIGHT)
+    assert o.focus == .Go(1) && t.panel().keeps() == 0
+    o.tap(mut t, app.KEY_DOWN)
+    assert o.focus == .Replay
+    o.tap(mut t, 33)
+    assert o.adjust && o.part == 3 && o.focus == .Marks
+    o.tap(mut t, app.KEY_RIGHT)
+    assert t.panel().parts[3].at == 3
+    o.tap(mut t, app.KEY_BACKSPACE)
+    assert o.replay && !o.open
+    o.tap(mut t, 49)
+    assert o.adjust && o.part == 3 && o.focus == .Marks
+    o.tap(mut t, app.KEY_RIGHT)
+    assert t.panel().parts[3].at == 4
+    o.tap(mut t, app.KEY_UP)
+    o.tap(mut t, app.KEY_SPACE)
+    assert o.folded && !o.stops(t.panel()).contains(Press.Marks)
+    o.tap(mut t, 33)
+    assert !o.folded && o.focus == .Marks
+    o.tap(mut t, app.KEY_ESCAPE)
+    assert !o.adjust && o.focus == .Go(1)
+    o.tap(mut t, app.KEY_UP)
+    o.tap(mut t, app.KEY_UP)
+    o.tap(mut t, app.KEY_UP)
+    o.tap(mut t, app.KEY_UP)
+    assert o.focus == .Note && !o.typing()
+    o.tap(mut t, app.KEY_SPACE)
+    let i = app.Input.new()
+    write_note(mut i, "A ]")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    o.tap(mut t, app.KEY_DOWN)
+    assert o.typing() && o.note == "A ]"
+    o.tap(mut t, app.KEY_ESCAPE)
+    assert !o.typing() && o.open
+    o.tap(mut t, app.KEY_ESCAPE)
+    assert !o.open && o.note == "A ]"
+    o.show(t)
+    let before_adjust = t.panel()
+    o.act(mut t, before_adjust, .Adjust)
+    assert o.part == 3
+    t.moment = false
+    o.tap(mut t, app.KEY_BACKSPACE)
+    assert !o.open && !o.replay
+}
+
+test "moving along the letters only looks, Enter and the letter keys take the part" {
+    let t = many_parts()
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 31)
+    o.tap(mut t, app.KEY_DOWN)
+    o.tap(mut t, app.KEY_ENTER)
+    assert o.values && o.focus == .Values
+    o.tap(mut t, app.KEY_TAB)
+    assert o.focus == .Source && o.source == 1
+    o.tap(mut t, app.KEY_LEFT)
+    assert o.source == 0 && t.panel().keeps() == 0
+    o.tap(mut t, app.KEY_ENTER)
+    assert t.panel().badge == "AB" && t.panel().parts[1].ch == "A"
+    o.tap(mut t, 7)
+    assert t.panel().parts[1].ch == "D" && t.panel().current() == "B"
+    o.tap(mut t, 18)
+    assert t.panel().parts[1].ch == "O" && t.panel().current() == "B"
+    o.tap(mut t, 28)
+    assert t.panel().parts[1].ch == "Y"
+    o.tap(mut t, app.KEY_DOWN)
+    o.tap(mut t, app.KEY_ENTER)
+    assert t.panel().keeps() == 0
+    for _ in 0..3u64 { o.tap(mut t, 48) }
+    assert t.panel().original && o.focus == .Source
+    o.tap(mut t, 4)
+    assert t.panel().original && t.panel().parts[1].kept
+    o.tap(mut t, 48)
+    assert o.adjust && o.values && o.focus == .Marks
+    o.tap(mut t, 49)
+    assert !o.open
+    assert t.offer(r#"{"version":1,"id":"next","parts":[{"id":"hit","name":"Hit","dials":["d0"]}],"takes":[{"id":"tap","name":"Tap","set":{"d0":5}}]}"#, 1, false)
+    o.show(t)
+    assert !o.adjust && o.focus == .Go(0) && !o.stops(t.panel()).contains(Press.Adjust)
+}
+
+test "blind heading, strip and controls conceal even the question and omitted names until the pick" {
+    let t = many_parts()
+    t.round.ask = "A secret question"
+    t.turn(0, 1)
+    let o = Overlay.new()
+    o.refused_note = "A secret note"
+    o.show(t)
+    let before_blind = t.panel()
+    o.act(mut t, before_blind, .Blind)
+    o.show(t)
+    let c = ui.Canvas.new()
+    c.begin(1280.0, 720.0)
+    let p = t.panel()
+    assert p.blind && !p.left_out.is_empty() && o.strip_text(p, false) == HIDDEN
+    let sheet = Sheet {}
+    sheet.head(mut c, o, p)
+    sheet.contents(mut c, o, p)
+    sheet.answers(mut c, o, p)
+    for m in sheet.marks {
+        for word in ["secret", "Hit ", "Contact", "Original", "What you had", "Your mix", "left out"] { assert !m.text.contains(word) }
+    }
+    o.tap(mut t, 31)
+    o.tap(mut t, 4)
+    assert t.at == 1 && o.action.is_empty()
+    let before_pick = t.panel()
+    o.act(mut t, before_pick, .Pick)
+    assert o.reveal && o.action.is_empty() && o.omitted == p.omissions()
+    let result = Sheet {}
+    result.contents(mut c, o, t.panel())
+    assert result.marks.any({ m => m.text.contains("left out") })
+    o.tap(mut t, app.KEY_ESCAPE)
+    assert o.open && !o.reveal
+}
+
+test "a version without this part names the real source before and after taking it" {
+    let t = BloodTypes {}
+    for name in ["a", "b"] { assert t.number(name, 0.0, .None, .None) }
+    assert t.offer("""
+        {"version":1,"id":"r","parts":[{"id":"a","name":"Pause","dials":["a"]},
+         {"id":"b","name":"Light","dials":["b"]}],
+         "takes":[{"id":"first","name":"Long","set":{"a":2}},{"id":"next","name":"Bright","set":{"b":1}}]}
+        """, 0, true)
+    t.go(1)
+    let o = Overlay.new()
+    o.show(t)
+    let p = t.panel()
+    o.act(mut t, p, .Adjust)
+    assert o.part == 1 && o.focus == .Marks
+    o.tap(mut t, 30)
+    assert o.focus == .Source
+    let c = ui.Canvas.new()
+    c.begin(1280.0, 720.0)
+    for taken in [false, true] {
+        if taken { o.tap(mut t, 5) }
+        let body = Sheet {}
+        body.contents(mut c, o, t.panel())
+        assert body.marks.any({ m => m.text.contains("B has nothing of its own here. This is from O.") })
+        assert t.panel().parts[0].kept == taken && !o.stops(t.panel()).contains(Press.Marks)
+    }
+    o.tap(mut t, 4)
+    o.tap(mut t, 30)
+    o.tap(mut t, app.KEY_DOWN)
+    o.tap(mut t, app.KEY_ENTER)
+    let s = Sheet {}
+    s.contents(mut c, o, t.panel())
+    assert s.marks.any({ m => m.text == t.panel().parts[0].value })
+}
+
+test "a new round arriving in Comment leaves the caret and page alone" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.touch = true
+    o.show(t)
+    o.write()
+    let i = app.Input.new()
+    write_note(mut i, "AB")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    o.tap(mut t, app.KEY_LEFT)
+    assert t.offer(PANEL_ROUND.replace("one", "two"), 1, false)
+    i.clear_edges()
+    write_note(mut i, "!")
+    o.input(mut t, i, ui.Pad.new(), 0.0)
+    assert o.comment && o.typing() && o.note == "A!B" && o.caret == 2
+    o.tap(mut t, app.KEY_ESCAPE)
+    assert o.open && !o.comment && !o.typing()
+}
+
+test "a turn alone is a mix in the strip, both pages and the blind result" {
+    let t = many_parts()
+    t.round.versions[1].say = "The unaltered amount."
+    t.turn(0, 1)
+    let o = Overlay.new()
+    let c = ui.Canvas.new()
+    for picked in [false, true] {
+        if picked {
+            t.blind(8)
+            assert t.order.contains(MIX) && t.order.contains(1)
+            for i in 0..t.order.len() { if t.order[i] == MIX { t.go(i) } }
+            o.show(t)
+            let blind = t.panel()
+            o.act(mut t, blind, .Pick)
+            assert t.panel().picked() == "Your mix"
+            o.tap(mut t, app.KEY_ESCAPE)
+            o.close()
+        }
+        let p = t.panel()
+        assert p.badge == "B" && p.title == "Your mix"
+        c.begin(1280.0, 720.0)
+        o.input(mut t, app.Input.new(), ui.Pad.new(), 0.0)
+        o.draw(mut c, t)
+        assert !o.open && c.count() > 0 && o.strip_text(p, false) == "Hit 2. You changed Contact part 0."
+        o.show(t)
+        for parts in [false, true] {
+            if parts { o.tap(mut t, 30) }
+            let sheet = Sheet {}
+            sheet.contents(mut c, o, p)
+            assert sheet.marks.any({ m => m.text.contains("Your mix") })
+            assert !sheet.marks.any({ m => m.text.contains("unaltered") })
+        }
+        o.tap(mut t, app.KEY_ESCAPE)
+        o.close()
+    }
+    for i in 1..6u64 { t.keep(i) }
+    assert o.strip_text(t.panel(), false) == ALL_SET
+    let page = Sheet {}
+    page.contents(mut c, o, t.panel())
+    assert page.marks.any({ m => m.text == ALL_SET })
+    assert !page.marks.any({ m => m.text.contains("Everything else") })
+}

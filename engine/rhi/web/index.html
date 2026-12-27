@@ -1,4 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Bones</title>
+<link rel="icon" href="data:,">
 <link rel="modulepreload" href='./host.js'>
 <script>/* No file waits for another: the game's is asked for beside host.js, which takes it from here. Not by a preload link, for with one Chrome never keeps the compiled game for the next visit. Which of the two files it is: the rule of `helpers` in host.js. */
 {const THREADS=true,n=+(new URLSearchParams(location.search).get('BONES_THREADS')||NaN),many=THREADS&&globalThis.crossOriginIsolated&&typeof Worker!='undefined'&&(Number.isInteger(n)?n>1:navigator.hardwareConcurrency>2),url=many?'./game.wasm'.replace('.wasm','.threads.wasm'):'./game.wasm',stop=new AbortController(),got=fetch(url,{signal:stop.signal});got.catch(()=>{});window.bonesGame={url,stop,got}}</script>

@@ -27,6 +27,7 @@ const within = (what, ms = 40000) => Promise.race([what, new Promise((_, no) => 
 // tools/build-web.sh writes false here for a game that has no build for several threads.
 const FONTS = []
 const THREADS = true
+const BLOOD_TYPES = false // tools/web-version.mjs turns this on only where the relay ships
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
 let solo = false // `steady` found that helpers are of no use here
 export const helpers = (ask = new URLSearchParams(location.search)) => { if (!THREADS || solo || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
@@ -201,7 +202,15 @@ const face = canvas => {
     kept: k => localStorage.getItem(own(k)), keep: (k, t) => localStorage.setItem(own(k), t), fetch: (url, how) => fetch(url, how), compile }
 }
 // `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
-export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) { const page = face(canvas); page.compile(helpers(page.params) ? many(wasmUrl) : wasmUrl); return await hire(wasmUrl, canvas, stopped, page) ?? play(wasmUrl, canvas, stopped, page) }
+export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
+  const page = face(canvas), setting = BLOOD_TYPES && page.params.get('BONES_BLOOD_TYPES')
+  page.compile(helpers(page.params) ? many(wasmUrl) : wasmUrl)
+  if (setting && /^[1-9]\d{0,4}$/.test(setting) && +setting <= 65535 && /^(localhost|.+\.localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+    try { page.bloodTypes = (await import('./blood_types.js' + BUILD)).relay(setting, page.own) } catch (e) { console.warn('[bones] Blood Types is off', e) }
+  }
+  if (!page.bloodTypes) page.params.delete('BONES_BLOOD_TYPES')
+  return await hire(wasmUrl, canvas, stopped, page) ?? play(wasmUrl, canvas, stopped, page)
+}
 // The worker way. The page's thread keeps `face`; the game, its memory and the graphics card go to a worker of their own, which draws to the canvas through an
 // OffscreenCanvas. What holds up the page then holds up no picture, and a heavy frame does not hold up the page. All between the two are messages, [name, …];
 // what a game asks for and must have at once is sent before it asks. A canvas can be given away only once, so that comes last, when the worker has its graphics
@@ -220,9 +229,10 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     w.onmessage = ({ data }) => { if (data) does[data[0]](...data.slice(1)) }
     const reply = (id, f) => f().then(v => post(['reply', id, v], v.bytes ? [v.bytes] : []), e => post(['reply', id, null, String(e?.message ?? e)]))
     does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url, { signal: (stops[url] ??= new AbortController()).signal })); does.stop = url => { stops[url]?.abort(); delete stops[url] }
+    does.bloodTypes = (id, kind, text) => reply(id, () => page.bloodTypes(kind, text))
     const kept = []; try { const p = page.own(''); for (const k of Object.keys(localStorage)) if (k.startsWith(p)) kept.push([k.slice(p.length), localStorage.getItem(k)]) } catch { }
     on.hidden = () => post(['hidden', page.hidden()]) // from now on: a worker gets no frames while nobody sees the page
-    post(['work', { url: wasmUrl, search: location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, solo, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js' + BUILD) }] /* a page's import map does not hold in a worker */); page.limit(await ready)
+    post(['work', { url: wasmUrl, search: params.toString(), home: page.home, base: page.base, kept, hidden: page.hidden(), last, solo, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js' + BUILD) }] /* a page's import map does not hold in a worker */); page.limit(await ready)
   } catch (e) { clearTimeout(bell); w?.terminate(); console.info("[bones] on the page's own thread: " + (e?.message || e)); return } finally { URL.revokeObjectURL(src) }
   const state = { frames: 0, count: 0, stood: false, stands: () => state.stood, said: '', waits: false, crew: 1, talks: false, worker: true, link: null, errors: () => state.count, text: () => state.said, busy: () => state.waits, threads: () => state.crew, picture: () => new Promise(r => { asked.push(r); post(['picture']) }) }
   // What the game measures (perf.js) comes four times a second and is put together here. Only the page knows its files and its screen. The panel asks the worker for what it shows.
@@ -269,6 +279,7 @@ export const serve = () => {
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
   for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'beat']) page[k] = (...a) => post([k, ...a])
+  page.bloodTypes = (kind, text) => ask('bloodTypes', kind, text)
   page.stow = job => post(['stow', job], job.put.map(p => p[1]))
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
   page.source = s => { does.look = (id, what, x) => post(['seen', id, typeof s[what] === 'function' ? s[what](x) : s[what]]); setInterval(() => { const p = page.state?.perf?.(); if (p) post(['perf', p]) }, 250) }
@@ -638,7 +649,29 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   let aim = 0, screen = 0, span = 1, passed = 0, since = 0, before = 0; const lengths = []
   const beats = t0 => { const d = t0 - before; before = t0; if (!(d > 2 && d < 60)) return; lengths.push(d); if (lengths.length < 16) return; if (lengths.length > 16) lengths.shift(); const l = [...lengths].sort((a, b) => a - b), sum = f => l.reduce((s, x) => s + f(x), 0), off = one => sum(x => Math.abs(x / one - Math.round(x / one))), one = l[3] < l[8] * .7 && off(l[3]) < off(l[8]) * .5 ? l[3] : l[8], now = sum(x => x) / sum(x => Math.max(1, Math.round(x / one - .15))); screen = Math.abs(now / screen - 1) < .2 ? screen * .9 + now * .1 : now }
   const holds = t0 => { if (since !== began) { since = began; passed = 0 } passed++; const r = aim > 0 && screen > 3 ? aim / screen : 1, d = (t0 - began) / screen; if (r >= span + 1 || r < span - .1) span = Math.max(1, Math.floor(r)); return span > 1 && d >= 0 && d < span - (passed < span ? .35 : .75) }
+  let jobs
   const plat = {
+    unix_ms: () => Date.now(),
+    blood_types_start: (kind, skip, p, n) => {
+      if (!params.has('BONES_BLOOD_TYPES') || kind === 3 || kind > 7) return 0
+      if (kind >= 6) { page.bloodTypes(kind, str(p, n)).catch(() => {}); return 1 }
+      jobs ??= []
+      if (jobs[kind] === -1) return 0
+      jobs[kind] = -1
+      page.bloodTypes(kind, str(p, n)).then(s => { jobs[kind] = s === -3 ? s : enc.encode(s) }, () => { jobs[kind] = -2 })
+      return 1
+    },
+    blood_types_poll: (kind, p, n) => {
+      const b = jobs?.[kind]
+      if (b === undefined || b === -1) return b ?? -2
+      if (b.length > n) return b.length
+      delete jobs[kind]
+      if (typeof b === 'number') return b
+      if (b.length) u8(p, n).set(b)
+      return b.length
+    },
+    rest: () => {},
+    blood_types_close: (p, n) => { if (n && params.has('BONES_BLOOD_TYPES')) page.bloodTypes(4, str(p, n)).catch(() => {}) },
     open: (p, n) => { page.title(str(p, n)); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began, pace: ms => { const held = aim > 0 && span > 1; aim = ms; return held ? -screen : screen }, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),

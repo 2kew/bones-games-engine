@@ -1,0 +1,198 @@
+namespace blood_types
+
+struct Refusal { why: str }
+
+// Allow up to twelve levels, counting even skipped fields before entering the JSON reader.
+fn fits(text: str) -> bool {
+    if text.len() > 65536 { return false }
+    let depth = 0i32
+    let quoted = false
+    let escape = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if escape { escape = false }
+        else if quoted && b == 92 { escape = true }
+        else if b == 34 { quoted = !quoted }
+        else if !quoted {
+            if b == 91 || b == 123 { depth += 1 }
+            if b == 93 || b == 125 { depth -= 1 }
+            if depth > 12 { return false }
+        }
+    }
+    true
+}
+
+fn valid_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > 40 || id == "original" || id == "yours" { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !(std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || (i > 0 && (b == 45 || b == 95))) { return false }
+    }
+    true
+}
+
+fn string_at(o: std.json.Value, key: str) -> str {
+    if o.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+fn fields(o: std.json.Value, what: str, allowed: [str]) fails { Refusal } {
+    match o {
+        .Object { keys, .. } => {
+            let seen = Set.new<str>()
+            for i in 0..keys.len() {
+                let k = keys[i]
+                if !seen.insert(k.clone()) { fail Refusal { why: "$what repeats a field." } }
+                if allowed.len() > 0 && !allowed.any({ name => name == k }) { fail Refusal { why: "$what has an unknown field." } }
+            }
+        }
+        _ => fail Refusal { why: "$what must be an object." }
+    }
+}
+
+fn words(o: std.json.Value, key: str, limit: u64) -> str fails { Refusal } {
+    if key != "name" && o.get_view(key).is_none() { return "" }
+    let s = string_at(o, key)
+    let n = 0u64
+    for c in s.chars() {
+        n += if c > 65535 { 2 } else { 1 }
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x61c || c == 0x200b || c == 0x200e || c == 0x200f ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || c == 0xfeff || (c >= 0xe0000 && c <= 0xe007f) {
+            fail Refusal { why: "Use one line of plain text for $key." }
+        }
+    }
+    if s.trim().is_empty() || n > limit { fail Refusal { why: "Use 1 to $limit characters for $key." } }
+    s
+}
+
+fn entries(o: std.json.Value, key: str, limit: u64) -> view std.json.Value fails { Refusal } {
+    if o.get_view(key) is .Some(a) && a.is_array() && a.len() > 0 && a.len() <= limit { return a }
+    let label = if key == "takes" { "versions (`takes`)" } else { key.clone() }
+    fail Refusal { why: "A round needs 1 to $limit $label." }
+}
+
+fn identity(v: std.json.Value, mut ids: Set<str>, mut names: Set<str>, version: bool) -> (str, str) fails { Refusal } {
+    let id = string_at(v, "id")
+    if !valid_id(id) || !ids.insert(id.clone()) { fail Refusal { why: "Give each part and each version a valid, unique id. Original and yours are reserved." } }
+    let name = words(v, "name", 24)?
+    let key = std.text.lower(name.trim())
+    if (version && (key == "original" || key == "yours")) || !names.insert(key.clone()) {
+        fail Refusal { why: "The name $name is already taken." }
+    }
+    (id, name)
+}
+
+// Compare against the same decimal limits the agent sees in live.json, before rounding input to f32.
+fn limit_value(x: f32) -> f64 { std.num.parse_f64(std.json.encode<f32>(x)) ?? x.to_f64() }
+
+fn Dial.read(d: Dial, v: std.json.Value) -> Reading fails { Refusal } {
+    match d.kind {
+        "number" => if v.as_f64() is .Some(n) && n.to_f32().is_finite() {
+            if d.low is .Some(lo) && n < limit_value(lo) { fail Refusal { why: "${d.name} needs at least $lo." } }
+            if d.high is .Some(hi) && n > limit_value(hi) { fail Refusal { why: "${d.name} allows at most $hi." } }
+            return Reading { num: if d.whole { n.round().to_f32() } else { n.to_f32() } }
+        }
+        "boolean" => if v.as_bool() is .Some(b) { return Reading { code: if b { 1 } else { 0 } } }
+        "color" => if v.as_str() is .Some(s) && rgb(s) is .Some(code) { return Reading { code } }
+        "choice" => if v.as_str() is .Some(s) {
+            for i in 0..d.choices.len() { if d.choices[i] == s { return Reading { code: i } } }
+            fail Refusal { why: "For ${d.name} choose one of ${std.text.join(d.choices, ", ")}." }
+        }
+        _ => {}
+    }
+    fail Refusal { why: "The dial ${d.name} needs a ${d.kind} value." }
+}
+
+fn Round.add(mut r: Round, t: BloodTypes, mut index: Map<str, u64>, name: str, part: u64) fails { Refusal } {
+    if !valid_dial(name) { fail Refusal { why: "Use a dial name of 1 to 64 letters, digits, dots or underscores. Start with a letter or underscore." } }
+    if index.contains(name) { fail Refusal { why: "List $name only once. A dial belongs to one part." } }
+    index.insert(name.clone(), r.tracks.len())
+    let dial = t.find(name) ?? t.dials.len()
+    if dial == t.dials.len() {
+        for d in t.broken {
+            if d.name == name { fail Refusal { why: "The game could not register $name. ${d.why}" } }
+        }
+        if r.missing.is_empty() { r.missing = name.clone() }
+    }
+    r.tracks.push(Track { dial, part })
+}
+
+fn Round.assign(mut r: Round, t: BloodTypes, mut index: Map<str, u64>, o: std.json.Value, version: u64) fails { Refusal } {
+    fields(o, if version == YOURS { "The base" } else { "A version's set" }, [])?
+    match o {
+        .Object { keys, values } => for i in 0..keys.len() {
+            let name = keys[i]
+            if !index.contains(name) {
+                if version != YOURS { fail Refusal { why: "A version sets a dial outside the parts. List every dial it sets in a part." } }
+                r.add(t, mut index, name, 6)?
+            }
+            let k = index.get(name) ?? 0
+            let dial = r.tracks[k].dial
+            if dial == t.dials.len() {
+                if !(values[i].is_str() || values[i].is_bool() || (values[i].as_f64() is .Some(n) && n.to_f32().is_finite())) {
+                    fail Refusal { why: "Give $name a number, text or a boolean." }
+                }
+                continue
+            }
+            let value = t.dials[dial].read(values[i])?
+            if version == YOURS { r.tracks[k].base = .Some(value) }
+            else {
+                r.tracks[k].set[version] = .Some(value)
+                let p = r.tracks[k].part
+                r.parts[p].touched[version] = true
+            }
+        }
+        _ => {}
+    }
+}
+
+// Build the whole candidate, including every known value, before deciding if it must wait.
+fn parse_round(t: BloodTypes, o: std.json.Value) -> Round fails { Refusal } {
+    fields(o, "The round", ["version", "id", "from", "ask", "parts", "takes", "base", "start", "restart"])?
+    if !(o.get_view("version") is .Some(v) && v.as_f64() == .Some(1.0)) { fail Refusal { why: "This game reads version 1 of the round format." } }
+    let id = string_at(o, "id")
+    if !valid_id(id) { fail Refusal { why: "The round needs an id starting with a lowercase letter or digit." } }
+    if o.get_view("from").is_some() && (!valid_id(string_at(o, "from")) || string_at(o, "from") == id) { fail Refusal { why: "Use the previous round's id for from." } }
+    let r = Round { ask: words(o, "ask", 160)? }
+    if o.get_view("restart") is .Some(v) {
+        let .Some(b) = v.as_bool() else { fail Refusal { why: "Use true or false for restart." } }
+        r.restart = b
+    }
+    let parts = entries(o, "parts", 6)?
+    let versions = entries(o, "takes", 4)?
+    let index = Map.new<str, u64>()
+    let ids = Set.new<str>()
+    let names = Set.new<str>()
+    for i in 0..parts.len() {
+        let .Some(p) = parts.at_view(i) else { fail Refusal { why: "A part is missing." } }
+        fields(p, "A part", ["id", "name", "term", "notice", "dials"])?
+        let (key, name) = identity(p, mut ids, mut names, false)?
+        let .Some(ds) = p.get_view("dials") else { fail Refusal { why: "$name must list its dials." } }
+        if !ds.is_array() || ds.len() == 0 { fail Refusal { why: "$name needs at least one dial." } }
+        for j in 0..ds.len() {
+            if ds.at_view(j) is .Some(d) { r.add(t, mut index, d.as_str() ?? "", i)? }
+        }
+        r.parts.push(Part { id: key, name, term: words(p, "term", 32)?, notice: words(p, "notice", 120)? })
+    }
+    ids = Set.new<str>()
+    names = Set.new<str>()
+    for i in 0..versions.len() {
+        let .Some(v) = versions.at_view(i) else { fail Refusal { why: "A version is missing." } }
+        fields(v, "A version", ["id", "name", "say", "set"])?
+        let (key, name) = identity(v, mut ids, mut names, true)?
+        let .Some(set) = v.get_view("set") else { fail Refusal { why: "$name needs a set of dial values." } }
+        if set.len() == 0 { fail Refusal { why: "$name must set at least one dial." } }
+        r.assign(t, mut index, set, i)?
+        r.versions.push(Version { id: key, name, say: words(v, "say", 120)? })
+    }
+    if o.get_view("base") is .Some(b) && !b.is_null() {
+        r.assign(t, mut index, b, YOURS)?
+        r.based = b.len() > 0
+    }
+    if o.get_view("start").is_some() {
+        let start = string_at(o, "start")
+        if !ids.contains(start) { fail Refusal { why: "Start must name a version in this round." } }
+        for i in 0..r.versions.len() { if r.versions[i].id == start { r.start = i } }
+    }
+    if r.missing.is_empty() { r.prepare_marks(t) }
+    r
+}

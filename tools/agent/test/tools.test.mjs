@@ -159,7 +159,7 @@ test('damaged pictures are refused', () => {
 
 test('README counts what is there', () => {
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), says = re => Number(re.exec(readme)?.[1]), packs = readdirSync(join(ROOT, 'engine')).filter(d => existsSync(join(ROOT, 'engine', d, 'package.blood')))
-  assert.equal(says(/^(\d+) packages under `engine\/`/m), packs.length); const table = readme.slice(readme.indexOf('## Packages')), named = new Set([...table.matchAll(/`([a-z0-9]+)`/g)].map(m => m[1]))
+  assert.equal(says(/^(\d+) packages under `engine\/`/m), packs.length); const table = readme.slice(readme.indexOf('## Packages')), named = new Set([...table.matchAll(/`([a-z0-9_]+)`/g)].map(m => m[1]))
   assert.deepEqual(packs.filter(p => !named.has(p)), [], 'not in the table of packages'); assert.deepEqual(packs.filter(p => !readme.includes(`(engine/${p}/README.md)`)), [], 'not among the features')
   const suites = readdirSync(join(ROOT, 'tools/test/suites')).map(f => readFileSync(join(ROOT, 'tools/test/suites', f), 'utf8'))
   assert.equal(says(/all of them and (\d+) other suites/), suites.filter(s => !s.includes('extra: true')).length)

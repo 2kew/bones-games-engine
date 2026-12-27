@@ -36,6 +36,8 @@ cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js 
 tools/bake.sh "games/$g/assets" "$o"
 rm -f "$o"/fonts/*.ttf; [ -d "games/$g/assets/fonts" ] && cp -R "games/$g/assets/fonts" "$o/" || true
 node tools/web-fonts.mjs "$g" "$o"
+relay=$(node tools/wasm/held.mjs --uses "$g" blood_types)
+if [ "$relay" = yes ]; then cp engine/rhi/web/blood_types.js "$o/"; else rm -f "$o/blood_types.js"; fi
 node tools/web-version.mjs "$o" # last, for it counts what the lines above wrote
 chmod -R u+rwX,go+rX "$o" # programs in Blood write files for their own user only; a web server is often another
 echo "$o ($(wc -c < "$o/game.wasm" | tr -d ' ') bytes of wasm$([ ! -f "$t" ] || echo ", and with threads"))"

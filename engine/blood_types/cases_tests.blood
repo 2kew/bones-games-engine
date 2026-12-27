@@ -1,0 +1,123 @@
+namespace blood_types
+
+// The shared protocol fixture is read only in tests. Its sparse mix lists the pinned parts.
+fn fixture_limit(o: std.json.Value, key: str) -> Option<f32> {
+    .Some(o.get_view(key)?.as_f64()?.to_f32())
+}
+fn fixture(dials: std.json.Value) -> BloodTypes {
+    let t = BloodTypes {}
+    if dials is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = keys[i]
+            let d = values[i]
+            let .Some(original) = d.get_view("original") else { assert false; return t }
+            match string_at(d, "type") {
+                "number" => assert t.number(name, fixture_limit(d, "original") ?? 0.0, fixture_limit(d, "min"), fixture_limit(d, "max"))
+                "boolean" => assert t.boolean(name, original.as_bool() ?? false)
+                "color" => assert t.color(name, original.as_str() ?? "")
+                "choice" => {
+                    let .Some(list) = d.get_view("choices") else { assert false; return t }
+                    let choices: Vec<str> = []
+                    for j in 0..list.len() {
+                        if list.at_view(j) is .Some(s) { choices.push(s.as_str() ?? "") }
+                    }
+                    assert t.choice(name, original.as_str() ?? "", choices)
+                }
+                _ => assert false
+            }
+        }
+    }
+    assert t.dials.len() == dials.len() && !t.dials.is_empty()
+    t
+}
+
+fn check_values(t: BloodTypes, expected: std.json.Value, actual: [Reading]) {
+    for i in 0..t.dials.len() {
+        let .Some(x) = expected.get_view(t.dials[i].name) else { assert false; return }
+        let want = t.dials[i].read(x) catch { _ => { assert false; return } }
+        assert (want.num - actual[i].num).abs() < 0.0001
+        assert want.code == actual[i].code
+    }
+}
+
+// A type that omits an entire part plays that part from the base, or the original.
+fn expected_source(round: std.json.Value, part: std.json.Value, source: str) -> str {
+    let .Some(versions) = round.get_view("takes") else { return "" }
+    let .Some(names) = part.get_view("dials") else { return "" }
+    for i in 0..versions.len() {
+        let .Some(v) = versions.at_view(i) else { continue }
+        if string_at(v, "id") != source { continue }
+        let .Some(set) = v.get_view("set") else { return "" }
+        for j in 0..names.len() {
+            if names.at_view(j) is .Some(d) && set.get_view(d.as_str() ?? "").is_some() { return source.clone() }
+        }
+        return if round.get_view("base").is_some() { "yours" } else { "original" }
+    }
+    source.clone()
+}
+
+test "all sixteen worked cases and eleven refusals from Takes version 1" {
+    let text = ""
+    provide { std.sys.Host } { text = std.sys.Fs.read_text("engine/blood_types/tests/cases.json")? }
+    let f = std.json.Value.parse(text)?
+    let rounds = f.get("rounds")?
+    let dials = f.get("dials")?
+    let cases = f.get("cases")?
+    assert cases.len() == 16
+    for i in 0..cases.len() {
+        let c = cases.at(i)?
+        let round = rounds.get(string_at(c, "round"))?
+        let t = fixture(dials)
+        let mix = c.get("mix")?
+        let pinned: Vec<str> = []
+        if mix is .Object { keys, .. } { for j in 0..keys.len() { pinned.push(quote(keys[j])) } }
+        let place = object([pair("engine", quote("bones")), pair("game", quote("Test")), pair("version", "1"),
+            pair("round", quote(string_at(round, "id"))), pair("take", c.get("take")?.encode()), pair("kept", array(pinned)),
+            pair("mix", mix.encode()), pair("amount", c.get("amount")?.encode())])
+        assert t.restore(place, "Test")
+        assert t.offer(round.encode(), 0, true)
+        check_values(t, c.get("values")?, [d.now for d in t.dials])
+        let reply = std.json.Value.parse(t.reply("more", "", "test", 1, 1))?
+        let sources = reply.get("mix")?
+        let amounts = reply.get("amount")?
+        let wanted_amounts = c.get("amount")?
+        assert sources.len() == round.get("parts")?.len() && amounts.len() == wanted_amounts.len()
+        assert reply.get("kept")?.encode() == array(pinned)
+        let parts = round.get("parts")?
+        for j in 0..parts.len() {
+            let part = parts.at(j)?
+            let id = string_at(part, "id")
+            let pin = string_at(mix, id)
+            assert string_at(sources, id) == if pin.is_empty() { expected_source(round, part, string_at(c, "take")) } else { pin }
+            if wanted_amounts.get_view(id) is .Some(n) { assert amounts.get(id)?.as_f64() == n.as_f64() }
+        }
+        let times = reply.get("seconds")?
+        let versions = round.get("takes")?
+        let based = round.get_view("base").is_some()
+        assert times.len() == versions.len() + if based { 2 } else { 1 }
+        assert times.get("original")?.as_f64() == .Some(0.0)
+        if based { assert times.get("yours")?.as_f64() == .Some(0.0) }
+        for j in 0..versions.len() { assert times.get(string_at(versions.at(j)?, "id"))?.as_f64() == .Some(0.0) }
+        let values = reply.get("values")?
+        let originals = reply.get("originals")?
+        let expected = c.get("answer") ?? c.get("values")?
+        check_values(t, expected, t.values(MIX, true))
+        assert values.len() == t.round.tracks.len() && originals.len() == values.len()
+        for k in t.round.tracks {
+            let key = t.dials[k.dial].name.clone()
+            let want = t.dials[k.dial].read(expected.get(key)?)?
+            let got = t.dials[k.dial].read(values.get(key)?)?
+            let original = t.dials[k.dial].read(dials.get(key)?.get("original")?)?
+            assert original.same(t.dials[k.dial].read(originals.get(key)?)?)
+            assert (want.num - got.num).abs() < 0.0001 && want.code == got.code
+        }
+    }
+    let refused = f.get("refused")?
+    assert refused.len() == 11
+    for i in 0..refused.len() {
+        let t = fixture(dials)
+        assert !t.offer(refused.at(i)?.get("round")?.encode(), 0, false)
+        t.poll(3000)
+        assert !t.reason.is_empty() && t.round_id.is_empty()
+    }
+}

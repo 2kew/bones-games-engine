@@ -2,7 +2,7 @@
 // download longer unseen. Larger on purpose? Say so in the change log and write the new number here; smaller by a tenth asks for that too.
 // Then what keeps parts of the engine out of a game (tools/wasm/held.mjs) against small games of its own, and what takes the comments out of shaders (tools/wasm/lean.mjs).
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
-import { PARTS, named } from '../wasm/held.mjs'; import { shader, lean, seeks } from '../wasm/lean.mjs'
+import { PARTS, named, uses } from '../wasm/held.mjs'; import { shader, lean, seeks } from '../wasm/lean.mjs'
 /** Thousands of bytes of game.wasm. */
 const WAS = { start_race: 3691, start_third: 7368, start_first: 6554, start_side: 6558, start_top: 10511, start_party: 8153, starter: 5165, show_players: 6888, start_tiles: 1930, start_boat: 3575 }
 const bad = [], fail = s => { bad.push(s); console.error(`size: ${s}`) }
@@ -13,6 +13,12 @@ try {
   const expect = (name, want) => { const got = Object.keys(PARTS).filter(p => named(name, home)[p]).join(' '); if (got !== want) fail(`held.mjs keeps "${got}" for ${name}, not "${want}"`) }
   game('bare', { 'bare.blood': '// a building, npc, x.glb in a comment\nfn main() {}', 'bare_tests.blood': 'let s = "vehicle name=truck"' })
   expect('bare', '')
+  const panel = join(home, 'engine', 'blood_types')
+  mkdirSync(panel, { recursive: true }); writeFileSync(join(panel, 'package.blood'), 'Package { name: "blood_types" }')
+  game('direct', {}, 'Dep { name: "blood_types" }')
+  game('through', {}, 'Dep { name: "direct" }')
+  game('tests_only', { 'package.blood': 'Package { name: "tests_only", test_deps: [Dep { name: "blood_types" }] }' })
+  for (const g of ['bare', 'direct', 'through', 'tests_only']) if (uses(g, 'blood_types', home) !== ['direct', 'through'].includes(g)) fail(`wrong web relay for ${g}`)
   game('level', { 'assets/a.scene': 'entity a\n  building kind=house\n  npc who=smith-1\n', 'assets/bell.WAV': '' })
   expect('level', 'houses people sounds making dressing')
   game('code', { 'main.blood': 'let s = "entity b\\n  vehicle name=truck"; let m = "tower.glb"; let h = town.House { kind: "castle", ruined: 0.5 }' })

@@ -1,0 +1,287 @@
+namespace blood_types
+
+const ONE: str = r#"{"version":1,"id":"r1","parts":[{"id":"freeze","name":"Freeze","dials":["ms"]}],"takes":[{"id":"hard","name":"Hard","set":{"ms":100}},{"id":"fast","name":"Fast","set":{"ms":25}}]}"#
+
+fn game() -> BloodTypes {
+    let t = BloodTypes {}
+    assert t.number("ms", 0.0, .Some(0.0), .Some(150.0))
+    assert t.offer(ONE, 0, false)
+    t
+}
+
+test "one dial from a game" {
+    let t = game()
+    assert t.num("ms") == 0.0
+    t.step(1)
+    assert t.num("ms") == 100.0
+    t.nudge(0, -1)
+    assert t.num("ms") == 70.0
+    t.step(1)
+    assert t.panel().parts[0].kept && t.panel().parts[0].ch == "A" && t.panel().slots[1].ch == "B"
+    assert t.num("ms") == 70.0
+    let live = t.live("Game", 0)
+    let restarted = BloodTypes {}
+    assert restarted.restore(live, "Game")
+    assert restarted.number("ms", 0.0, .Some(0.0), .Some(150.0))
+    assert restarted.offer(ONE, 50, true)
+    assert restarted.num("ms") == 70.0
+    let reply = std.json.Value.parse(t.reply("more", "", "test", 1, 1))?
+    assert string_at(reply, "action") == "more"
+}
+
+const BASED: str = r#"{"version":1,"id":"r2","from":"r1","base":{"ms":60},"ask":"How does it feel?","start":"soft","parts":[{"id":"freeze","name":"Freeze","term":"hitstop","notice":"A pause","dials":["ms"]}],"takes":[{"id":"slow","name":"Slow","say":"Wait","set":{"ms":120}},{"id":"soft","name":"Soft","set":{"ms":35}}]}"#
+
+test "a new round holds an experiment through two restarts and a menu" {
+    let t = game()
+    t.go(0)
+    t.nudge(0, -1)
+    assert !t.reply("more", "", "s1", 100, 1).is_empty()
+    t.nudge(0, -1)
+    assert t.num("ms") == 40.0
+    assert t.offer(BASED, 200, false)
+    let p = t.panel()
+    assert p.held && !p.parts[0].kept && !p.parts[0].can_keep && p.slots.len() == 4
+    assert p.ask == "How does it feel?" && p.parts[0].term == "hitstop" && p.slots[0].say == "Wait"
+    let line = std.json.Value.parse(t.reply("use", "", "s1", 210, 2))?
+    assert line.get("values")?.get("ms")?.as_f64() == .Some(40.0)
+    let menu = BloodTypes {}
+    assert menu.restore(t.live("Test", 0), "Test")
+    let r = BloodTypes {}
+    assert r.restore(menu.live("Test", 0), "Test")
+    assert r.number("ms", 0.0, .None, .None)
+    assert r.offer(BASED, 220, true)
+    assert r.panel().held && r.num("ms") == 40.0
+    r.step(-1)
+    assert !r.panel().held && r.num("ms") == 35.0
+    r.step(1)
+    assert r.panel().original && r.num("ms") == 0.0
+    r.step(1)
+    assert r.num("ms") == 60.0
+    r.step(1)
+    assert r.num("ms") == 120.0
+    r.reset()
+    assert r.num("ms") == 0.0 && r.round_id.is_empty()
+    assert r.offer(BASED, 0, true) && r.num("ms") == 60.0
+}
+
+test "a dial outside the next round stays held even if it joins late" {
+    let t = game()
+    t.go(0)
+    assert t.boolean("flash", false)
+    let next = r#"{"version":1,"id":"r2","parts":[{"id":"color","name":"Light","dials":["flash"]}],"takes":[{"id":"on","name":"Bright","set":{"flash":true}}]}"#
+    assert t.offer(next, 0, false)
+    assert t.num("ms") == 100.0
+    let r = BloodTypes {}
+    assert r.restore(t.live("Test", 0), "Test")
+    assert r.boolean("flash", false)
+    assert r.offer(next, 0, true)
+    assert r.number("ms", 0.0, .None, .None)
+    assert r.num("ms") == 100.0
+    r.step(1)
+    assert r.flag("flash") && r.num("ms") == 0.0
+    let a = std.json.Value.parse(r.reply("use", "", "s", 1, 1))?
+    assert a.get("values")?.len() == 1 && a.get("originals")?.len() == 1
+}
+
+test "keeps wait on original and none answers without them" {
+    let t = game()
+    t.go(0)
+    t.nudge(0, 1)
+    t.nudge(0, 1)
+    assert t.num("ms") == 150.0 && !t.panel().parts[0].more
+    t.go(2)
+    t.nudge(0, -1)
+    assert t.panel().parts[0].amount == 1.8 && !t.panel().can_use && t.num("ms") == 0.0
+    let more = std.json.Value.parse(t.reply("more", "  next\none  ", "a", 1, 1))?
+    assert more.get("values")?.get("ms")?.as_f64() == .Some(150.0)
+    assert string_at(more, "note") == "next\none"
+    let none = std.json.Value.parse(t.reply("use", "", "a", 2, 2))?
+    assert string_at(none, "action") == "none"
+    assert none.get("kept")?.len() == 0 && none.get("amount")?.len() == 0
+    assert string_at(none.get("mix")?, "freeze") == "original"
+    t.go(1)
+    assert t.num("ms") == 150.0
+    t.keep(0)
+    assert t.num("ms") == 25.0 && t.panel().parts[0].amount == 1.0
+}
+
+test "blind hides names and times and requires a separate answer" {
+    let t = game()
+    t.go(0)
+    t.nudge(0, -1)
+    t.blind(99)
+    assert t.panel().blind && t.panel().parts.is_empty()
+    assert t.panel().slots.len() == 4
+    t.keep(0)
+    t.nudge(0, 1)
+    assert t.reply("use", "", "s", 1, 0).is_empty()
+    t.cancel_blind()
+    assert t.num("ms") == 70.0 && t.panel().parts[0].kept
+    t.blind(99)
+    let original = 0u64
+    let seen = Set.new<u64>()
+    for i in 0..4 {
+        t.go(i)
+        assert t.panel().slots[i].name == "Version ${i + 1}"
+        assert t.panel().slots[i].seconds == 0.0
+        assert seen.insert(t.num("ms").to_u64())
+        if t.num("ms") == 0.0 { original = i }
+    }
+    t.go(original)
+    t.pick()
+    let p = t.panel()
+    assert p.reveal.len() == 4 && p.reveal[original].on && p.reveal[original].name == "Original"
+    assert p.freed == 1
+    assert !p.blind && p.revealed && p.original && p.sent.is_empty() && !p.parts[0].kept
+    let reply = std.json.Value.parse(t.reply("none", "", "s", 2, 0))?
+    assert reply.get("blind")?.as_bool() == .Some(true)
+}
+
+const SOLO: str = r#"{"version":1,"id":"solo","parts":[{"id":"light","name":"Light","dials":["sparks"]}],"takes":[{"id":"bright","name":"Bright","set":{"sparks":18}}]}"#
+
+test "scale decimal values before rounding to the game number" {
+    let t = BloodTypes {}
+    assert t.number("ms", 0.0, .None, .None)
+    assert t.offer(ONE.replace("100", "33"), 0, false)
+    t.go(0)
+    t.nudge(0, 1)
+    t.nudge(0, 1)
+    assert t.num("ms") == 59.4
+    let reply = std.json.Value.parse(t.reply("use", "", "s", 1, 1))?
+    assert reply.get("values")?.get("ms")?.as_f64() == .Some(59.4)
+    let r = BloodTypes {}
+    assert r.number("ms", 0.06, .None, .None)
+    assert r.offer(ONE.replace("100", "0.12"), 0, false)
+    r.go(0)
+    r.nudge(0, -1)
+    assert r.num("ms") == 0.102
+}
+
+test "whole dials round both the played and reported count" {
+    let t = BloodTypes {}
+    assert !t.whole("sparks", 0.5, .None, .None)
+    assert t.whole("sparks", 0.0, .Some(0.0), .Some(36.0))
+    assert t.offer(SOLO, 0, false)
+    t.step(1)
+    t.nudge(0, -1)
+    assert t.num("sparks") == 13.0
+    let reply = std.json.Value.parse(t.reply("more", "", "s", 1, 1))?
+    assert reply.get("values")?.get("sparks")?.as_f64() == .Some(13.0)
+    assert t.offer(SOLO.replace("solo", "another").replace("18", "6.6"), 2, false)
+    t.step(1)
+    assert t.num("sparks") == 7.0
+}
+
+test "small seeds put the original in different places and blind consumes the first switch" {
+    let solo = BloodTypes {}
+    assert solo.number("sparks", 0.0, .None, .None) && solo.offer(SOLO, 0, false)
+    let t = game()
+    t.go(0)
+    t.nudge(0, -1)
+    let two = Set.new<u64>()
+    let four = Set.new<u64>()
+    for i in 0..36 {
+        solo.blind(i.to_u32())
+        t.blind(i.to_u32())
+        for j in 0..2 { solo.go(j); if solo.num("sparks") == 0.0 { let _ = two.insert(j) } }
+        for j in 0..4 { t.go(j); if t.num("ms") == 0.0 { let _ = four.insert(j) } }
+        solo.cancel_blind()
+        t.cancel_blind()
+    }
+    assert two.len() == 2 && four.len() == 4
+    let fresh = BloodTypes {}
+    assert fresh.number("ms", 0.0, .None, .None) && fresh.offer(BASED, 0, true)
+    assert fresh.panel().fresh
+    fresh.blind(1)
+    fresh.cancel_blind()
+    assert !fresh.panel().fresh
+    let restored = BloodTypes {}
+    assert restored.number("ms", 0.0, .None, .None)
+    assert restored.restore(fresh.live("Game", 0), "Game") && restored.offer(BASED, 1, true)
+    restored.step(1)
+    assert restored.num("ms") == 120.0
+}
+
+test "every answer after a blind pick is blind, until they play on with names" {
+    let t = game()
+    t.blind(7)
+    for i in 0..3 { t.go(i); if t.num("ms") > 0.0 { break } }
+    t.pick()
+    let first = std.json.Value.parse(t.reply("more", "again", "s", 1, 0))?
+    let none = std.json.Value.parse(t.reply("none", "", "s", 2, 0))?
+    let after = std.json.Value.parse(t.reply("none", "", "s", 3, 0))?
+    assert first.get("blind")?.as_bool() == .Some(true) && none.get("blind")?.as_bool() == .Some(true)
+    assert after.get("blind")?.as_bool() == .Some(true)
+    t.step(1)
+    let named = std.json.Value.parse(t.reply("more", "", "s", 4, 0))?
+    assert named.get("blind")?.as_bool() == .Some(false)
+}
+
+test "blind becomes available after playing two types or the only type" {
+    let t = game()
+    t.go(0)
+    t.play(3.0, Activity {})
+    t.go(1)
+    t.play(1.9, Activity {})
+    assert !t.panel().can_blind
+    t.play(0.2, Activity {})
+    assert t.panel().can_blind
+    let s = BloodTypes {}
+    assert s.number("sparks", 0.0, .None, .None) && s.offer(SOLO, 0, false)
+    s.go(0)
+    assert !s.panel().can_blind
+    s.play(2.0, Activity {})
+    assert s.panel().can_blind
+}
+
+test "blind names both matching and excess versions left out" {
+    let t = BloodTypes {}
+    assert t.number("ms", 0.0, .None, .None)
+    let extra = r#",{"id":"same","name":"Same","set":{"ms":100}},{"id":"last","name":"Last","set":{"ms":60}}]}"#
+    assert t.offer(ONE.replace("25}}]}", "25}}$extra"), 0, false)
+    t.go(0)
+    t.nudge(0, -1)
+    t.blind(1)
+    let p = t.panel()
+    assert p.slots.len() == 4 && p.left_out.len() == 2
+    assert p.left_out[0].name == "Same" && p.left_out[0].twin == "Hard"
+    assert p.left_out[1].name == "Last" && p.left_out[1].twin.is_empty()
+    for i in 0..4 { t.go(i); if t.num("ms") == 70.0 { break } }
+    t.pick()
+    assert t.panel().freed == 0 && t.panel().parts[0].kept
+}
+
+test "count play while visible with input and track only the latest receipt" {
+    let t = game()
+    t.go(0)
+    t.play(10.0, Activity { visible: false, input: true })
+    t.play(10.0, Activity { typing: true, input: true })
+    t.play(2.0, Activity { input: true })
+    t.play(30.0, Activity {})
+    t.play(4.0, Activity {})
+    t.step(1)
+    t.play(1.8, Activity { input: true })
+    let line = std.json.Value.parse(t.reply("use", "", "s", 42, 0))?
+    assert line.get("seconds")?.get("hard")?.as_f64() == .Some(20.0)
+    assert line.get("seconds")?.get("fast")?.as_f64() == .Some(2.0)
+    t.delivered(41, 8)
+    t.cursor(8)
+    assert !t.panel().delivered && !t.panel().read
+    t.delivered(42, 9)
+    assert t.panel().delivered && !t.panel().read
+    t.cursor(9)
+    assert t.panel().read
+}
+
+test "a note before the first round fits one JSON line" {
+    let t = BloodTypes {}
+    assert t.reply("use", "", "s", 1, 1).is_empty()
+    assert t.reply("more", "   ", "s", 1, 1).is_empty()
+    let note = "A\n"
+    for _ in 0..300 { note.push("😀") }
+    let text = t.reply("more", note, "s", 2, 1)
+    assert !text.contains("\n")
+    let line = std.json.Value.parse(text)?
+    assert line.get("round")?.is_null() && line.get("values")?.len() == 0
+    assert line.get("seconds")?.len() == 0 && string_at(line, "note").len() == 998
+}

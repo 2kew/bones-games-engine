@@ -1,0 +1,7 @@
+/// Compare playable versions in a running game.
+Package {
+    name: "blood_types"
+    src: "."
+    test_caps: [.Fs]
+    deps: [Dep { name: "app" }, Dep { name: "plat", allow_ffi: true }, Dep { name: "ui" }]
+}

@@ -27,6 +27,8 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | | |
 | --- | --- |
 | [Architecture](ARCHITECTURE.md) | what stands on what, and why |
+| [Blood Types](BLOOD_TYPES.md) | switch versions while playing and tell your agent which parts to keep |
+| [Blood Types protocol](BLOOD_TYPES_PROTOCOL.md) | write a round, read the answer and connect a local browser |
 | `engine/NAME/README.md` | one for each package: what it does, an example, numbers, limits. The [list](../README.md#packages) |
 | `tools/bones api kit` | what a package offers, made from its source when you ask; `tools/bones api gfx.Batch` one thing in full, `tools/bones api --find WORDS` a name by what it does |
 | `tools/bones docs shadows` | searches all guides and sources |

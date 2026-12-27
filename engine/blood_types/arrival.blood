@@ -1,0 +1,87 @@
+namespace blood_types
+
+fn BloodTypes.refuse(mut t: BloodTypes, id: str, reason: str) {
+    if t.refused == id && t.reason == reason { return }
+    t.needs_restart = ""
+    t.reason = reason.clone()
+    t.refused = id.clone()
+    t.revision += 1
+}
+
+fn BloodTypes.land(mut t: BloodTypes, id: str, move r: Round, startup: bool) {
+    let before = [d.now for d in t.dials]
+    let restart = startup && t.round_id.is_empty()
+    t.round_id = id.clone()
+    t.round = move r
+    t.current = if t.round.based { YOURS } else { ORIGINAL }
+    t.release()
+    t.fresh = true
+    t.order.clear()
+    t.sent = ""
+    t.seq = 0
+    t.seconds = [0.0; 6]
+    if !t.resume_place() && !restart && !same_values(before, t.values(t.current, false)) {
+        if same_values(before, t.values(ORIGINAL, false)) { t.current = ORIGINAL }
+        else { t.held = before }
+    }
+    t.resume = ""
+    t.apply()
+}
+
+/// A changed round, with monotonic milliseconds. Startup means the first poll already found this file.
+/// A torn write is ignored. Only a completely checked round replaces the one in play.
+pub fn BloodTypes.offer(mut t: BloodTypes, text: str, now: u64, startup: bool) -> bool {
+    if !fits(text) {
+        t.pending = Pending {}
+        t.refuse("", "Keep the round within 64 KiB and 12 levels of JSON.")
+        return false
+    }
+    if t.pending.text == text && !text.is_empty() {
+        t.poll(now)
+        return t.pending.text.is_empty() && t.reason.is_empty()
+    }
+    let o = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }
+    let id = string_at(o, "id")
+    let candidate = parse_round(t, o) catch { Refusal { why } => {
+        t.pending = Pending {}
+        t.refuse(if valid_id(id) { id } else { "" }, why)
+        return false
+    } }
+    if !t.reason.is_empty() || !t.needs_restart.is_empty() { t.revision += 1 }
+    t.reason = ""
+    t.refused = ""
+    t.needs_restart = ""
+    t.pending = Pending {}
+    if t.round_id == id { return true }
+    if !candidate.missing.is_empty() {
+        if candidate.restart && !startup {
+            t.needs_restart = id.clone()
+            t.revision += 1
+        }
+        t.pending = Pending { text: text.clone(), startup, first: now, changed: now, count: t.registrations, id,
+            missing: candidate.missing, restart: candidate.restart, based: candidate.based }
+        return false
+    }
+    t.land(id, move candidate, startup)
+    true
+}
+
+/// Call every frame, even when the round file did not change.
+/// A refusal for missing dials can still turn into a playable round.
+pub fn BloodTypes.poll(mut t: BloodTypes, now: u64) {
+    if t.pending.text.is_empty() { return }
+    if t.pending.count != t.registrations {
+        let first = t.pending.first
+        let startup = t.pending.startup
+        let text = std.mem.take(mut t.pending.text)
+        if t.offer(text, now, startup) || t.pending.text.is_empty() { return }
+        t.pending.first = first
+    }
+    if !t.needs_restart.is_empty() { return }
+    if now < t.pending.first || now - t.pending.first < 3000 || now < t.pending.changed || now - t.pending.changed < 1000 { return }
+    if t.reason.is_empty() {
+        let id = t.pending.id.clone()
+        let name = t.pending.missing.clone()
+        t.refuse(id, "The game has not registered $name yet. The round will load when it does.")
+    }
+}

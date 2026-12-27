@@ -1,0 +1,96 @@
+namespace blood_types_probe
+struct Game { f: blood_types.Files, id: str = "null", rev: u64 = 0, start: u64 = 0, replies: u64 = 0, cursor: u64 = 0, mode: str, reopen: u64 = 0 }
+
+fn live(g: Game, at: u64) -> str {
+    "{\"version\":1,\"engine\":\"bones\",\"game\":\"Probe\",\"at\":$at,\"round\":${g.id},\"dials\":{\"jump\":{\"type\":\"number\",\"original\":1}}}"
+}
+
+fn start() -> Game needs { plat.Plat } {
+    let f = blood_types.Files.open()
+    let b: [u8; 32] = [0; 32]
+    let n = plat.Plat.env("BLOOD_TYPES_TEST", mut b)
+    let mode = if n > 0 { std.text.from_utf8_slice(b[0..n.to_u64()]) ?? "" } else { "" }
+    if mode == "early" { f.reload("{\"at\":999}") }
+    plat.Plat.log("on ${f.on}")
+    Game { f, start: plat.Plat.now_ms().to_u64(), mode }
+}
+fn frame(mut g: Game) -> bool needs { plat.Plat } {
+    let now = plat.Plat.now_ms().to_u64()
+    if !g.f.on {
+        g.f.send("{\"seq\":0}", 1)
+        assert g.f.pending() == 0
+        return true
+    }
+    // Leave the first round read unclaimed when the next game starts.
+    if g.reopen > 0 {
+        if now < g.reopen { return false }
+        g.f = blood_types.Files.open()
+        g.mode = "reopened"
+        g.reopen = 0
+        return false
+    }
+    g.f.poll(now)
+    if g.mode == "restart" && g.f.due(now, 0) {
+        g.reopen = now + 50
+        return false
+    }
+    if g.f.round_error != "" {
+        if g.mode == "blocked" { g.f.reload(live(g, 1)); g.mode = "" }
+        plat.Plat.log(g.f.round_error)
+    }
+    if g.f.refused != "" { plat.Plat.log("refused ${g.f.reason} ${g.f.refused}") }
+    if g.f.resume != "" { plat.Plat.log("restore ${g.f.resume}") }
+    if g.mode == "reload" && g.f.resume.contains("\"at\":42,") { g.mode = "listen" }
+    if g.f.round != "" {
+        let root = std.json.Value.parse(g.f.round) ?? std.json.Value.Null
+        if root.get_view("id") is .Some(x) {
+            g.id = std.json.encode(x.as_str() ?? "")
+            plat.Plat.log("round ${g.id} startup ${g.f.startup}")
+            g.rev += 1
+            g.start = now
+        }
+    }
+    if g.f.due(now, g.rev) {
+        let at = g.f.time()
+        let text = live(g, at)
+        g.f.live(text, now, g.rev)
+    }
+    if g.cursor != g.f.read { g.cursor = g.f.read; plat.Plat.log("read ${g.cursor}") }
+    if g.mode == "reopened" || g.mode == "listen" { return g.id != "null" }
+    if g.mode == "exit" || g.id != "null" && now - g.start >= 1200 {
+        let count = if g.mode == "interleave" && g.f.read != 8 { 1u64 } else { 2u64 }
+        while g.replies < count {
+            g.replies += 1
+            let i = g.replies
+            let at = g.f.time()
+            let text = "{\"version\":1,\"session\":\"${g.f.session}\",\"at\":$at,\"round\":${g.id},\"action\":\"more\",\"seq\":0,\"mix\":{},\"kept\":[],\"amount\":{},\"values\":{},\"originals\":{},\"note\":\"hello $i\",\"seconds\":{},\"blind\":false}"
+            g.f.send(text, at)
+            if i == 2 { plat.Plat.log("queued ${g.f.pending()}") }
+            if i == 2 && g.mode == "reload" {
+                g.f.reload(live(g, 42))
+                g.mode = "listen"
+                return false
+            }
+        }
+        if g.mode == "exit" { return true }
+    }
+    if g.f.seq > 0 { plat.Plat.log("ack ${g.f.seq}") }
+    g.replies == 2 && g.f.pending() == 0 || now - g.start > 17000
+}
+pub fn main() -> u8 {
+    provide { plat.Plat, plat.Net } {
+        let g = start()
+        while !frame(mut g) { plat.Net.wait(8) }
+        let text = live(g, 0)
+        g.f.close(text)
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { plat.Plat } { std.hot.box_new(start()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { plat.Plat } {
+        let g: Game = std.hot.box_take(h)
+        let _ = frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

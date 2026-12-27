@@ -1,0 +1,250 @@
+/// Compare versions of a feeling between frames. No clock, file or window here.
+namespace blood_types
+
+// Type indices run from 0 to 3. The other sources have fixed indices even in a short round.
+const ORIGINAL: u64 = 4
+const YOURS: u64 = 5
+const MIX: u64 = 6
+const AMOUNTS: [f64; 5] = [0.4, 0.7, 1.0, 1.4, 1.8]
+
+@derive(Copy) struct Reading { num: f32 = 0.0, code: u64 = 0 }
+fn Reading.same(a: Reading, b: Reading) -> bool { a.num == b.num && a.code == b.code }
+
+struct Dial {
+    name: str
+    kind: str
+    original: Reading
+    now: Reading
+    low: Option<f32> = Option.None
+    high: Option<f32> = Option.None
+    whole: bool = false
+    lower: str = ""
+    higher: str = ""
+    choices: Vec<str> = []
+}
+struct Broken { name: str, why: str, original: f32 }
+
+// In amount order, one flag per gap between marks. A gap counts if any number changes.
+@derive(Copy) struct Marks {
+    changes: [bool; 4] = [false; 4]
+    rises: bool = false
+    falls: bool = false
+    ms: bool = true
+    words: Option<u64> = Option.None
+}
+
+struct Part {
+    id: str
+    name: str
+    term: str
+    notice: str
+    touched: [bool; 4] = [false; 4]
+    marks: [Marks; 6] = [Marks {}; 6]
+    kept: bool = false
+    from: u64 = ORIGINAL
+    step: u64 = 2
+}
+struct Version { id: str, name: str, say: str }
+
+// One per dial named in the round. Only the base may name a dial outside the parts.
+struct Track {
+    dial: u64
+    part: u64 = 6
+    base: Option<Reading> = Option.None
+    set: [Option<Reading>; 4] = [Option.None; 4]
+}
+
+struct Round {
+    ask: str = ""
+    restart: bool = false
+    based: bool = false
+    start: u64 = 0
+    parts: Vec<Part> = []
+    versions: Vec<Version> = []
+    tracks: Vec<Track> = []
+    missing: str = ""
+}
+
+struct Pending {
+    text: str = ""
+    startup: bool = false
+    first: u64 = 0
+    changed: u64 = 0
+    count: u64 = 0
+    missing: str = ""
+    id: str = ""
+    restart: bool = false
+    based: bool = false
+}
+
+/// Keep one per game. Register dials before the first offer. Only the game turns on 'moment'.
+pub struct BloodTypes {
+    pub moment: bool = false
+    pub revision: u64 = 0
+    pub round_id: str = ""
+    pub reason: str = ""
+    pub needs_restart: str = ""
+    dials: Vec<Dial> = []
+    broken: Vec<Broken> = []
+    registrations: u64 = 0
+    round: Round = Round {}
+    refused: str = ""
+    pending: Pending = Pending {}
+    resume: str = ""
+    current: u64 = ORIGINAL
+    fresh: bool = true
+    // The values in play before this round arrived, including dials outside the round.
+    held: Vec<Reading> = []
+    late: str = ""
+    order: Vec<u64> = []
+    at: u64 = 0
+    revealed: bool = false
+    revealed_order: Vec<u64> = []
+    revealed_badge: str = ""
+    omitted: Vec<LeftOut> = []
+    freed: u64 = 0
+    seconds: [f64; 6] = [0.0; 6]
+    idle: f64 = 0.0
+    sent: str = ""
+    sent_at: u64 = 0
+    seq: u64 = 0
+    read_to: u64 = 0
+}
+
+fn valid_dial(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(std.text.is_ascii_alpha(b) || b == 95 || (i > 0 && (std.text.is_ascii_digit(b) || b == 46))) { return false }
+    }
+    true
+}
+
+fn rgb(s: str) -> Option<u64> {
+    if s.len() != 7 || !s.starts_with("#") { return .None }
+    let n = 0u64
+    for i in 1..7 { n = n * 16 + std.enc.hex_nibble(s.byte(i))?.to_u64() }
+    .Some(n)
+}
+
+fn BloodTypes.find(t: BloodTypes, name: str) -> Option<u64> {
+    for i in 0..t.dials.len() { if t.dials[i].name == name { return .Some(i) } }
+    .None
+}
+
+// The game can still read its default when the registration itself needs a fix.
+fn BloodTypes.failed(mut t: BloodTypes, name: str, original: f32, why: str) -> bool {
+    if t.find(name).is_some() { return false }
+    t.registrations += 1
+    let fallback = if original.is_nan() { 0.0 } else { original.clamp(-std.f32.MAX, std.f32.MAX) }
+    let bad = Broken { name: name.clone(), original: fallback, why: why.clone() }
+    for i in 0..t.broken.len() {
+        if t.broken[i].name == name { t.broken[i] = bad; return false }
+    }
+    t.broken.push(bad)
+    false
+}
+
+fn BloodTypes.register(mut t: BloodTypes, move d: Dial) -> bool {
+    if !valid_dial(d.name) { return t.failed(d.name, d.original.num, "Use a valid dial name.") }
+    if t.find(d.name).is_some() { return false }
+    for i in 0..t.broken.len() {
+        if t.broken[i].name == d.name {
+            let _ = t.broken.swap_remove(i) catch { std.NotFound { .. } => return false }
+            break
+        }
+    }
+    if !t.held.is_empty() {
+        if !t.late.is_empty() {
+            let h = std.json.Value.parse(t.late) ?? std.json.Value.Null
+            if h.get_view(d.name) is .Some(value) { d.now = d.read(value) ?? d.original }
+        }
+        t.held.push(d.now)
+    }
+    t.dials.push(move d)
+    t.registrations += 1
+    t.revision += 1
+    true
+}
+
+fn BloodTypes.numeric(mut t: BloodTypes, name: str, original: f32, min: Option<f32>, max: Option<f32>, whole: bool) -> bool {
+    if !original.is_finite() { return t.failed(name, original, "The original must be finite.") }
+    if min is .Some(lo) && (!lo.is_finite() || lo > original) { return t.failed(name, original, "Use a finite minimum no higher than the original.") }
+    if max is .Some(hi) && (!hi.is_finite() || hi < original) { return t.failed(name, original, "Use a finite maximum no lower than the original.") }
+    if whole && (original.round() != original || (min is .Some(a) && a.round() != a) || (max is .Some(b) && b.round() != b)) {
+        return t.failed(name, original, "Use whole numbers for the original and limits.")
+    }
+    let v = Reading { num: original }
+    t.register(Dial { name: name.clone(), kind: "number", original: v, now: v, low: min, high: max, whole })
+}
+/// Limits are inclusive. A duplicate leaves the first registration in place.
+pub fn BloodTypes.number(mut t: BloodTypes, name: str, original: f32, min: Option<f32>, max: Option<f32>) -> bool {
+    t.numeric(name, original, min, max, false)
+}
+/// A count. Give whole defaults and limits. Read the rounded value with num.
+pub fn BloodTypes.whole(mut t: BloodTypes, name: str, original: f32, min: Option<f32>, max: Option<f32>) -> bool {
+    t.numeric(name, original, min, max, true)
+}
+fn button_word(s: str) -> bool {
+    if s.is_empty() || s.len() > 10 { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_alpha(s.byte(i)) { return false } }
+    true
+}
+/// After number or whole, before the first round. Give each button 1–10 ASCII letters.
+pub fn BloodTypes.words(mut t: BloodTypes, dial: str, low: str, high: str) -> bool {
+    let .Some(i) = t.find(dial) else { return false }
+    if !t.round_id.is_empty() || t.dials[i].kind != "number" || !button_word(low) || !button_word(high) { return false }
+    t.dials[i].lower = std.text.lower(low)
+    t.dials[i].higher = std.text.lower(high)
+    true
+}
+pub fn BloodTypes.boolean(mut t: BloodTypes, name: str, original: bool) -> bool {
+    let v = Reading { code: if original { 1 } else { 0 } }
+    t.register(Dial { name: name.clone(), kind: "boolean", original: v, now: v })
+}
+pub fn BloodTypes.choice(mut t: BloodTypes, name: str, original: str, choices: [str]) -> bool {
+    let list: Vec<str> = []
+    let found = choices.len()
+    for i in 0..choices.len() {
+        if list.contains(choices[i]) { return t.failed(name, 0.0, "List each choice only once.") }
+        if choices[i] == original { found = i }
+        list.push(choices[i].clone())
+    }
+    if found == choices.len() { return t.failed(name, 0.0, "Include the original among the choices.") }
+    let v = Reading { code: found }
+    t.register(Dial { name: name.clone(), kind: "choice", original: v, now: v, choices: list })
+}
+/// An RGB colour such as "#edb241".
+pub fn BloodTypes.color(mut t: BloodTypes, name: str, original: str) -> bool {
+    let .Some(code) = rgb(original) else { return t.failed(name, 0.0, "Use a colour such as #edb241.") }
+    let v = Reading { code }
+    t.register(Dial { name: name.clone(), kind: "color", original: v, now: v })
+}
+
+pub fn BloodTypes.num(t: BloodTypes, name: str) -> f32 {
+    if t.find(name) is .Some(i) { return t.dials[i].now.num }
+    for d in t.broken { if d.name == name { return d.original } }
+    0.0
+}
+pub fn BloodTypes.flag(t: BloodTypes, name: str) -> bool {
+    if t.find(name) is .Some(i) { t.dials[i].kind == "boolean" && t.dials[i].now.code != 0 } else { false }
+}
+fn Dial.label(d: Dial, v: Reading) -> str {
+    match d.kind {
+        "choice" => d.choices[v.code].clone()
+        "color" => "#${std.text.fmt_hex_u64(v.code, 6)}"
+        _ => ""
+    }
+}
+/// Choice or colour, or empty for any other dial.
+pub fn BloodTypes.text(t: BloodTypes, name: str) -> str {
+    if t.find(name) is .Some(i) { t.dials[i].label(t.dials[i].now) } else { "" }
+}
+
+/// Leave the game as it was. The same dials are ready for another session.
+pub fn BloodTypes.reset(mut t: BloodTypes) {
+    for d in mut t.dials { d.now = d.original }
+    let dials = std.mem.take(mut t.dials)
+    let broken = std.mem.take(mut t.broken)
+    t = BloodTypes { dials, broken, revision: t.revision + 1, moment: t.moment }
+}

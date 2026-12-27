@@ -23,17 +23,26 @@ export const PARTS = {
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : [p] }) : []
+// A package can have another name than its folder. Follow runtime dependencies only.
+function packages(game, base, roots) {
+  const homes = new Map(), deps = new Map(), seen = new Set()
+  for (const d of roots) for (const n of existsSync(join(base, d)) ? readdirSync(join(base, d)) : []) {
+    const dir = join(base, d, n), file = join(dir, 'package.blood')
+    if (!existsSync(file)) continue
+    const text = readFileSync(file, 'utf8').replace(/\/\/.*|\/\*[^]*?\*\//g, '').replace(/\btest_deps\s*:\s*\[(?:[^\[\]]|\[[^\]]*\])*\]/g, '')
+    homes.set(/\bname\s*:\s*"([^"]+)"/.exec(text)?.[1], dir)
+    deps.set(dir, [...text.matchAll(/\bDep\s*\{[^}]*?\bname\s*:\s*"([^"]+)"/g)].map(m => m[1]))
+  }
+  const add = dir => { if (!deps.has(dir) || seen.has(dir)) return; seen.add(dir); for (const name of deps.get(dir)) add(homes.get(name)) }
+  add(join(base, 'games', game))
+  return seen
+}
+/** Include engine packages when deciding which development scripts go with a game. */
+export const uses = (game, name, base = root) => packages(game, base, ['games', 'organs', 'engine']).has(join(base, 'engine', name))
 /** Every file of the game, of the games and organs it is built from, and of their assets, or null for a game that is not in this checkout. */
 export function sources(game, base = root) {
-  const seen = new Set(), all = []
   if (!existsSync(join(base, 'games', game))) return null
-  // A package may have another name than its folder: games/show_isle_api is `isles`.
-  const homes = {}, name = /name:\s*"([^"]+)"/; for (const d of ['games', 'organs']) for (const n of existsSync(join(base, d)) ? readdirSync(join(base, d)) : []) { const f = join(base, d, n, 'package.blood'); if (existsSync(f)) homes[name.exec(readFileSync(f, 'utf8'))?.[1]] ??= `${d}/${n}` }
-  const add = dir => { if (seen.has(dir) || !existsSync(join(base, dir))) return; seen.add(dir)
-    all.push(...files(join(base, dir)))
-    for (const m of readFileSync(join(base, dir, 'package.blood'), 'utf8').matchAll(/name:\s*"([^"]+)"/g)) if (homes[m[1]]) add(homes[m[1]]) }
-  add(`games/${game}`)
-  return all
+  return [...packages(game, base, ['games', 'organs'])].flatMap(files)
 }
 /** The first file of the game that names each part; no entry for a part that none names. */
 export function named(game, base = root) {
@@ -70,6 +79,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else if (what === '--make') {
     const r = spawnSync('tools/build-web.sh', ['start_third', 'build/web/held'], { cwd: root, stdio: 'inherit', env: { ...process.env, BONES_THREADS: '0', BONES_NAMES: '1', BONES_WITHOUT: '' } })
     process.exit(r.status ?? 1)
-  } else if (what === '--why') { const why = named(rest[0]); for (const p in PARTS) console.log(`${p.padEnd(8)} ${why[p] ?? '-'}`) }
+  } else if (what === '--uses') console.log(uses(rest[0], rest[1]) ? 'yes' : 'no')
+  else if (what === '--why') { const why = named(rest[0]); for (const p in PARTS) console.log(`${p.padEnd(8)} ${why[p] ?? '-'}`) }
   else { const why = named(what); console.log(Object.keys(PARTS).filter(p => !why[p]).join(' ')) }
 }

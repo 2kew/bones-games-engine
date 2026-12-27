@@ -1,0 +1,143 @@
+namespace blood_types
+
+fn Sheet.parts(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel) {
+    if !s.keys_only {
+        let words = if p.original { "The original never changes. What you set here plays when you switch to a version." }
+            else if p.mix() { "You are playing ${p.current()}, ${p.active()}, with your changes." }
+            else { "You are playing ${p.current()}, ${p.active()}. Turn a part up or down, or take it from another version." }
+        if p.mix() { s.mix_title(mut c, p) }
+        s.para(mut c, words, style(14.0, SOFT, false))
+    }
+    for n in 0..p.parts.len() {
+        let r = p.parts[n]
+        let open = o.part == n && !o.folded
+        let start = s.y
+        if s.keys_only { s.target(ui.Rect {}, .Part(n)) }
+        else {
+            let room = s.w - if r.kept { 76.0 } else { 42.0 }
+            let f = style(15.0 + s.extra, INK, true)
+            let size = c.measure(plain_line(r.name), f, room)
+            let row = ui.rect(0.0, s.y, s.w, std.f32.max(std.f32.max(36.0, s.step), size.1 + 8.0))
+            if open || s.hot == .Part(n) { s.fill(row, HOVER) }
+            s.marks.push(Mark { r: ui.rect(10.0, row.cy() - size.1 * 0.5, room, size.1), text: plain_line(r.name), font: f })
+            if r.kept {
+                s.chip(row.w - 56.0, row.cy() - 11.0, r.ch, 22.0)
+                if !open && r.at != 2 {
+                    let label = r.how()
+                    let w = c.measure(label, style(13.0 + s.extra, SOFT, false), 0.0).0
+                    if size.0 + w < room - 6.0 { let _ = s.line(mut c, label, row.w - 64.0 - w, row.cy() - 9.0, w + 2.0, style(13.0, SOFT, false)) }
+                }
+            }
+            s.marks.push(Mark { r: ui.rect(row.w - 30.0, row.y, 24.0, row.h), fold: if open { -2.5 } else { 2.5 } })
+            s.target(row, .Part(n))
+            s.y += row.h
+        }
+        if open { s.expand(mut c, o, p, r) }
+        if r.kept { s.fill(ui.rect(-8.0, start, 4.0, s.y - start), INK) }
+        if n + 1 < p.parts.len() { s.fill(ui.rect(0.0, s.y - 1.0, s.w, 1.0), LINE) }
+    }
+}
+fn Sheet.expand(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel, r: Row) {
+    let bg = s.marks.len()
+    s.fill(ui.rect(0.0, s.y, s.w, 0.0), HOVER)
+    let offset = s.marks.len()
+    let first = s.hits.len()
+    s.w -= 20.0
+    let soft = style(13.0, SOFT, false)
+    s.para(mut c, r.notice, style(14.0, INK, false))
+    if !r.can_keep { s.details(mut c, r, o.values, "The same in every version.", soft) }
+    else {
+        if !p.original {
+            if r.low.is_empty() { s.details(mut c, r, o.values, "Nothing to turn up or down here. Take it from another version.", soft) }
+            else { s.amount(mut c, r, o.values) }
+        }
+        s.sources(mut c, o, p, r)
+    }
+    s.w += 20.0
+    if s.keys_only { return }
+    s.y += 6.0
+    s.marks[bg].r.h = s.y - s.marks[bg].r.y
+    for i in offset..s.marks.len() { s.marks[i].r.x += 10.0 }
+    for i in first..s.hits.len() { s.hits[i].at.x += 10.0 }
+}
+fn Sheet.amount(mut s: Sheet, mut c: ui.Canvas, r: Row, values: bool) {
+    if s.keys_only { s.target(ui.Rect {}, .Marks); return s.target(ui.Rect {}, .Values) }
+    if s.focus == .Marks {
+        for i in 0..2u64 {
+            let cap = ui.rect(s.w - 47.0 + 26.0 * i.to_f32(), s.y, 21.0, 18.0)
+            s.marks.push(Mark { r: cap, edge: EDGE, border: 1.0 })
+            s.label(cap, if i == 0 { "‹" } else { "›" }, 14.0, INK)
+        }
+    }
+    s.para(mut c, if r.split { "How much of ${r.ch}'s change" } else { "How much" }, style(13.0, SOFT, false))
+    let row = ui.rect(0.0, s.y, s.w, s.step)
+    let w = if s.step >= 48.0 { 96.0f32 } else { 88.0f32 }
+    for low in [true, false] {
+        let button = ui.rect(if low { 0.0 } else { s.w - w }, s.y, w, s.step)
+        let label = capital(if low { r.low } else { r.high })
+        if (if low { r.can_low } else { r.can_high }) { s.button(button, if low { .Less } else { .More }, label, false) }
+        else { s.label(button, label, 14.0, SOFT) }
+    }
+    let gap = (s.w - w * 2.0 - 34.0) * 0.25
+    let first = if r.can_low { 0u64 } else { std.num.min(r.at, 2u64) }
+    let last = if r.can_high { 4u64 } else { std.num.max(r.at, 2u64) }
+    s.fill(ui.rect(w + 17.0 + gap * first.to_f32(), row.cy() - 1.0, gap * (last - first).to_f32(), 2.0), EDGE)
+    for i in first..last + 1 {
+        let x = w + 17.0 + gap * i.to_f32()
+        let side = if i == 2 { 18.0f32 } else if i == r.at { 14.0f32 } else { 8.0f32 }
+        let mark = ui.rect(x - side * 0.5, row.cy() - side * 0.5, side, side)
+        if i == 2 && i == r.at { s.chip(mark.x, mark.y, r.ch, side) }
+        else if i == r.at { s.fill(mark, INK) }
+        else {
+            s.marks.push(Mark { r: mark, edge: if i == 2 { chip_color(r.ch) } else { EDGE }, border: 2.0 })
+            if i == 2 { s.label(mark, r.ch, 13.0, INK) }
+        }
+    }
+    s.target(row, .Marks)
+    s.y += row.h
+    s.details(mut c, r, values, r.result(), style(14.0, INK, true))
+}
+fn Sheet.details(mut s: Sheet, mut c: ui.Canvas, r: Row, values: bool, text: str, font: ui.TextStyle) {
+    if s.keys_only { return s.target(ui.Rect {}, .Values) }
+    let h = s.line(mut c, text, 0.0, s.y + 6.0, s.w - 78.0, font)
+    let toggle = ui.rect(s.w - 73.0, s.y, 73.0, if s.step >= 48.0 { 48.0 } else { 28.0 })
+    s.label(ui.Rect { w: 55.0, ..toggle }, "Values", 13.0, SOFT)
+    s.marks.push(Mark { r: ui.rect(toggle.right() - 18.0, toggle.y, 18.0, toggle.h), fold: if values { -2.5 } else { 2.5 } })
+    s.target(toggle, .Values)
+    s.y += std.f32.max(h + 10.0, toggle.h)
+    if values { s.para(mut c, if r.term.is_empty() { r.value } else { "${r.term}: ${r.value}" }, style(13.0, SOFT, false)) }
+}
+fn Sheet.sources(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel, r: Row) {
+    if s.keys_only {
+        s.target(ui.Rect {}, .Source)
+        if r.kept { s.target(ui.Rect {}, .Undo) }
+        return
+    }
+    let soft = style(13.0, SOFT, false)
+    s.para(mut c, "Take it from", soft)
+    let count = p.slots.len()
+    let w = (s.w + 6.0) / count.to_f32()
+    for i in 0..count {
+        let ch = p.slots[i].ch
+        let a = Press.Take(i)
+        let button = ui.rect(i.to_f32() * w, s.y, w - 6.0, s.step)
+        let on = r.ch == ch
+        let color = chip_color(ch)
+        let solid = on && r.kept
+        let fill = if solid { color } else if s.hot == a { HOVER } else { PAPER }
+        s.marks.push(Mark { r: button, fill, edge: if on { INK } else { EDGE }, border: if on && !solid { 2.0 } else { 1.0 } })
+        if !solid { s.fill(ui.rect(button.x + 1.0, button.bottom() - 4.0, button.w - 2.0, 4.0), color) }
+        s.label(button, ch, 16.0, if solid { PAPER } else { INK })
+        s.target(button, a)
+        if i == o.source { s.target(button, .Source) }
+    }
+    s.y += s.step + 6.0
+    let from = if !o.missing.is_empty() { o.missing.clone() } else if !r.kept && p.current() != r.ch { p.current() } else { "" }
+    if !from.is_empty() { s.para(mut c, "$from has nothing of its own here. This is from ${r.ch}.", soft) }
+    if r.kept {
+        let undo = ui.rect(s.w - 68.0, s.y, 68.0, s.step)
+        let h = s.line(mut c, "Set by you. It stays when you switch.", 0.0, undo.cy() - 9.0, s.w - 74.0, soft)
+        s.button(undo, .Undo, "Undo", false)
+        s.y += std.f32.max(h + 8.0, s.step)
+    } else if from.is_empty() { s.para(mut c, "From ${r.ch}, like the rest.", soft) }
+}

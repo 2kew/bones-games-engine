@@ -1,0 +1,115 @@
+namespace ui_demo
+
+// BONES_TRIAL=strip|open|new|empty|blind|reveal|original|note|sent|read|use|none|refused|restart|long.
+// Also held, pending, offline, rejected, switched, mystery, freed, ask, pad, touch, parts, mix, values, comment.
+// A local round, with the replies kept off disk.
+struct Trial { t: blood_types.BloodTypes, o: blood_types.Overlay, time: f32 = 0.0 }
+const ROUND: str = r#"{
+    "version":1,"id":"r1","ask":"What should a sword hit feel like? Try one cut, then tap twice. Keep the parts you want to feel again.",
+    "parts":[
+        {"id":"swing","name":"Step and swing","term":"wind-up","notice":"Watch how far you step and how soon the blade reaches them.","dials":["windup_ms"]},
+        {"id":"pause","name":"Pause on contact","term":"hitstop","notice":"Both fighters hold still where the blade lands. You can still press for the next swing.","dials":["pause_ms"]},
+        {"id":"push","name":"How they reel","term":"knockback","notice":"Watch how far they slide.","dials":["slide"]},
+        {"id":"light","name":"Glint and sparks","term":"hit flash","notice":"Watch for a glint on their body and flecks of light where the edge meets them.","dials":["sparks"]},
+        {"id":"view","name":"Camera movement","term":"camera kick","notice":"The view can jolt to the side, move closer or stay still.","dials":["kick"]},
+        {"id":"beat","name":"Sound and vibration","term":"rumble","notice":"Feel the pulse in your hands.","dials":["rumble"]}
+    ],
+    "takes":[
+        {"id":"bite","name":"Bite and hold","say":"You draw back, then the blade sticks with a thud. They crumple almost on the spot.","set":{"windup_ms":233,"pause_ms":100,"slide":0.04,"sparks":4,"kick":0.045,"rumble":0.55}},
+        {"id":"flick","name":"Flick of steel","say":"You step in at once. A bright ring and a spray of sparks mark the touch. The view stays still.","set":{"windup_ms":83,"pause_ms":17,"slide":0.13,"sparks":18,"kick":0,"rumble":0.12}},
+        {"id":"sweep","name":"Off their feet","say":"The view closes in as they lift off the ground.","set":{"windup_ms":150,"pause_ms":33,"slide":0.58,"sparks":8,"kick":0.08,"rumble":0.28}}
+    ]
+}"#
+fn Trial.key(mut s: Trial, code: u32) {
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code })
+    i.apply(app.Event { kind: app.EV_KEY_UP, code })
+    s.o.input(mut s.t, i, ui.Pad.new(), 0.0)
+}
+fn Trial.new(page: str) -> Trial {
+    let t = blood_types.BloodTypes { moment: true }
+    for name in ["windup_ms", "pause_ms", "slide", "sparks", "kick", "rumble"] { let _ = t.number(name, 0.0, .None, .None) }
+    if page != "empty" && page != "ask" {
+        let round = if page == "long" { ROUND.replace("Step and swing", "W".repeat(24)).replace("wind-up", "M".repeat(32)).replace("Flick of steel", "W".repeat(24)) } else { ROUND.clone() }
+        let _ = t.offer(round, 1, false)
+        if page != "new" {
+            t.step(1)
+            t.play(2.5, blood_types.Activity { input: true })
+            if page != "open" && page != "touch" && page != "comment" {
+                if page != "parts" { t.turn(1, 1) }
+                t.go(1)
+                t.play(2.5, blood_types.Activity { input: true })
+            }
+            if page == "original" || page == "none" { t.go(3) }
+        }
+    }
+    if page == "refused" { let _ = t.offer(r#"{"version":1,"id":"r2","takes":[],"parts":[]}"#, 2, false) }
+    if page == "restart" {
+        let _ = t.offer(ROUND.replace(r#""id":"r1""#, r#""id":"r2","restart":true,"base":{"slide":0.2}"#).replace("windup_ms", "new_ms"), 2, false)
+        t.poll(4000)
+    }
+    if page == "held" { let _ = t.offer(ROUND.replace("r1", "r2"), 2, false) }
+    if page == "blind" || page == "reveal" || page == "mystery" || page == "freed" { t.blind(8) }
+    let s = Trial { t, o: blood_types.Overlay.new() }
+    s.o.touch = page == "touch" || page == "comment"
+    s.o.input(mut s.t, app.Input.new(), ui.Pad.new(), if page == "strip" { 10.0 } else { 0.0 })
+    if page == "switched" { s.key(48); return s }
+    if page == "strip" || page == "new" || page == "ask" || page == "mystery" { return s }
+    s.o.show(s.t)
+    if page == "pad" {
+        let pad = ui.Pad.new()
+        pad.hit[ui.PAD_DOWN.to_u64()] = true
+        s.o.input(mut s.t, app.Input.new(), pad, 0.0)
+    }
+    if page == "reveal" { s.key(48) }
+    if page == "reveal" || page == "freed" {
+        let steps = if page == "reveal" { 4u32 } else { 3u32 }
+        for _ in 0..steps { s.key(app.KEY_UP) }
+        s.key(app.KEY_ENTER)
+    }
+    if page == "parts" { s.key(33); s.key(app.KEY_RIGHT) }
+    if page == "values" { s.key(31); s.key(app.KEY_DOWN); s.key(app.KEY_ENTER) }
+    if page == "note" || page == "comment" {
+        let steps = if page == "comment" { 2u32 } else { 4u32 }
+        for _ in 0..steps { s.key(app.KEY_UP) }
+        s.key(app.KEY_ENTER)
+        let i = app.Input.new()
+        for c in "Less shake, but keep the pause.".chars() { i.apply(app.Event { kind: app.EV_TEXT, code: c }) }
+        s.o.input(mut s.t, i, ui.Pad.new(), 0.0)
+    }
+    if page == "sent" || page == "read" || page == "pending" {
+        let _ = s.t.reply("more", "More weight", "demo", 1, 1)
+        if page != "pending" { s.t.delivered(1, 1) }
+        if page == "read" { s.t.cursor(1) }
+    }
+    if page == "use" || page == "none" {
+        s.o.action = page.clone()
+        s.answer()
+    }
+    if page == "offline" || page == "rejected" {
+        let reply = s.t.reply("more", "Less shake, please.", "demo", 1, 0)
+        if page == "offline" {
+            s.o.delivery(1, 0, "", "")
+            s.o.input(mut s.t, app.Input.new(), ui.Pad.new(), 6.0)
+        } else {
+            s.o.restore_note("Keep the pause.")
+            s.o.delivery(0, 0, reply, "This round has ended. Try the new versions first.")
+        }
+    }
+    s
+}
+fn Trial.answer(mut s: Trial) {
+    if s.o.action.is_empty() { return }
+    let line = s.t.reply(s.o.action, s.o.note, "demo", 1, 1)
+    s.o.answered(!line.is_empty())
+    if !line.is_empty() { s.t.delivered(1, 1) }
+}
+fn Trial.frame(mut s: Trial, mut a: app.App, pad: ui.Pad, mut c: ui.Canvas) needs { plat.Plat } {
+    s.o.input(mut s.t, a.input, pad, a.dt)
+    s.answer()
+    if s.o.replay { s.time = 0.0 }
+    if !s.o.captured { s.time += a.dt }
+    a.keyboard(s.o.typing())
+    c.begin(a.w.to_f32(), a.h.to_f32())
+    s.o.draw(mut c, s.t)
+}

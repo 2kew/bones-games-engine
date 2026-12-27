@@ -1,0 +1,245 @@
+namespace blood_types
+
+// Step and swing from the first sword round, with the game's limits.
+fn sword_round() -> BloodTypes {
+    let t = BloodTypes {}
+    assert t.number("lunge", 0.0, .Some(0.0), .Some(0.30))
+    assert t.number("windup_ms", 150.0, .Some(67.0), .Some(300.0))
+    assert t.number("recovery_ms", 300.0, .Some(100.0), .Some(600.0))
+    assert t.offer("""
+        {"version":1,"id":"r1","ask":"What should a sword hit feel like?",
+         "parts":[{"id":"swing","name":"Step and swing","dials":["lunge","windup_ms","recovery_ms"]}],
+         "takes":[{"id":"bite","name":"Bite and hold","set":{"lunge":0.06,"windup_ms":233,"recovery_ms":383}},
+                  {"id":"flick","name":"Flick of steel","set":{"lunge":0.27,"windup_ms":83,"recovery_ms":133}},
+                  {"id":"sweep","name":"Off their feet","set":{"lunge":0.15,"windup_ms":150,"recovery_ms":217}}]}
+        """, 0, false)
+    t
+}
+
+test "Step and swing rises in A but splits in B and stops one mark to the right" {
+    let t = sword_round()
+    t.go(0)
+    let a = t.panel().parts[0]
+    assert !a.split && a.low == "less" && a.high == "more" && a.at == 2 && a.can_low && a.can_high
+    t.go(1)
+    let b = t.panel().parts[0]
+    assert b.split && b.low == "less" && b.high == "more" && b.can_high
+    t.turn(0, 1)
+    assert t.num("lunge") == 0.30 && t.num("windup_ms") == 67.0 && t.num("recovery_ms") == 100.0
+    t.go(0)
+    let kept = t.panel().parts[0]
+    assert kept.kept && kept.ch == "B" && kept.split && kept.at == 3 && kept.amount == 1.4
+    assert kept.can_low && !kept.can_high && kept.more
+    let was = t.revision
+    t.turn(0, 1)
+    assert t.revision == was
+    t.nudge(0, 1)
+    assert t.panel().parts[0].at == 4
+    t.turn(0, -1)
+    assert t.panel().parts[0].at == 2 && t.num("windup_ms") == 83.0
+}
+
+test "falling times put stronger on the left and ignore an unchanged count" {
+    let t = BloodTypes {}
+    assert t.number("windup_ms", 150.0, .Some(67.0), .Some(300.0))
+    assert t.number("recovery_ms", 300.0, .Some(100.0), .Some(600.0))
+    assert t.whole("sparks", 0.0, .None, .None)
+    assert t.offer("""
+        {"version":1,"id":"times","parts":[{"id":"swing","name":"Swing","dials":["windup_ms","recovery_ms","sparks"]}],
+         "takes":[{"id":"quick","name":"Quick","set":{"windup_ms":83,"recovery_ms":133,"sparks":0.4}},
+                  {"id":"mixed","name":"Mixed","set":{"windup_ms":233,"recovery_ms":133}}]}
+        """, 0, false)
+    t.go(0)
+    t.turn(0, -1)
+    let left = t.panel().parts[0]
+    assert left.low == "shorter" && left.high == "longer" && !left.split
+    assert left.at == 1 && !left.can_low && left.can_high && left.amount == 1.4
+    assert t.num("windup_ms") == 67.0 && t.num("recovery_ms") == 100.0
+    for _ in 0..3 { t.turn(0, 1) }
+    let right = t.panel().parts[0]
+    assert right.at == 4 && right.amount == 0.4 && right.can_low && !right.can_high
+    assert t.num("windup_ms") == 123.2 && t.num("recovery_ms") == 233.2
+    t.take(0, 1)
+    let mixed = t.panel().parts[0]
+    assert mixed.split && mixed.low == "less" && mixed.high == "more"
+}
+
+test "a round without a question leaves the heading to the panel" {
+    let t = game()
+    assert t.panel().ask.is_empty()
+}
+
+test "a whole number skips equal marks on both sides and returns to the middle" {
+    let t = BloodTypes {}
+    assert t.whole("sparks", 0.0, .Some(0.0), .Some(36.0))
+    assert t.offer(SOLO.replace("18", "1"), 0, false)
+    t.go(0)
+    assert t.panel().parts[0].value == "1"
+    t.turn(0, 1)
+    assert t.panel().parts[0].at == 4 && t.num("sparks") == 2.0 && !t.panel().parts[0].can_high
+    t.turn(0, -1)
+    assert t.panel().parts[0].at == 2 && t.num("sparks") == 1.0 && t.panel().parts[0].amount == 1.0
+    let answer = std.json.Value.parse(t.reply("more", "", "s", 1, 1))?
+    assert answer.get("amount")?.len() == 0 && answer.get("kept")?.len() == 1
+    t.turn(0, -1)
+    assert t.panel().parts[0].at == 0 && t.num("sparks") == 0.0 && !t.panel().parts[0].can_low
+    t.turn(0, 1)
+    assert t.panel().parts[0].at == 2 && t.num("sparks") == 1.0
+    t.keep(0)
+    t.turn(0, -1)
+    assert t.panel().parts[0].at == 0 && t.panel().parts[0].kept
+}
+
+test "only changing numbers with the same words and direction use the game's words" {
+    let t = BloodTypes {}
+    assert t.number("a_ms", 10.0, .None, .None) && t.whole("b_ms", 10.0, .None, .None)
+    assert t.number("c_ms", 10.0, .None, .None) && t.boolean("light", false)
+    let before = t.live("Game", 0)
+    assert !t.words("light", "less", "more") && !t.words("missing", "less", "more")
+    assert !t.words("a_ms", "", "more") && !t.words("a_ms", "less", "abcdefghijk")
+    assert t.words("a_ms", "Quicker", "slower") && t.words("b_ms", "quicker", "slower")
+    assert t.words("c_ms", "quicker", "later")
+    assert before == t.live("Game", 0)
+    assert t.offer("""
+        {"version":1,"id":"custom","parts":[{"id":"time","name":"Time","dials":["a_ms","b_ms","c_ms"]}],
+         "takes":[{"id":"up","name":"Up","set":{"a_ms":12,"b_ms":14,"c_ms":10}},
+                  {"id":"down","name":"Down","set":{"a_ms":8,"b_ms":6,"c_ms":7}},
+                  {"id":"both","name":"Both","set":{"a_ms":12,"b_ms":8}}]}
+        """, 0, false)
+    t.go(0)
+    assert t.panel().parts[0].low == "quicker" && t.panel().parts[0].high == "slower"
+    t.go(1)
+    assert t.panel().parts[0].low == "shorter" && t.panel().parts[0].high == "longer"
+    t.go(2)
+    assert t.panel().parts[0].low == "less" && t.panel().parts[0].high == "more"
+}
+
+const FOUR: str = """
+    {"version":1,"id":"four","parts":[{"id":"pause","name":"Pause","dials":["hitstop_ms"]},
+     {"id":"light","name":"Light","dials":["flash"]},{"id":"still","name":"Still","dials":["other"]}],
+     "takes":[{"id":"bite","name":"Bite","set":{"hitstop_ms":100}},
+              {"id":"flick","name":"Flick","set":{"hitstop_ms":17}},
+              {"id":"bright","name":"Bright","set":{"flash":true}},
+              {"id":"sweep","name":"Sweep","set":{"hitstop_ms":33}}]}
+    """
+
+fn based_four() -> str {
+    FOUR.replace("\"version\"", "\"base\":{\"hitstop_ms\":60,\"other\":2},\"version\"")
+}
+
+fn four_versions(based: bool) -> BloodTypes {
+    let t = BloodTypes {}
+    assert t.number("hitstop_ms", 0.0, .Some(0.0), .Some(300.0))
+    assert t.boolean("flash", false)
+    assert t.number("other", 0.0, .None, .None)
+    let text = if based { based_four() } else { FOUR.clone() }
+    assert t.offer(text, 0, true)
+    t
+}
+
+test "Original describes kept marks without letting them turn" {
+    let t = sword_round()
+    t.go(1)
+    t.turn(0, 1)
+    t.go(3)
+    let row = t.panel().parts[0]
+    assert row.kept && row.ch == "B" && row.split && row.at == 3
+    assert row.low == "less" && row.high == "more" && !row.can_low && !row.can_high
+    let was = t.revision
+    t.turn(0, -1)
+    t.turn(0, 1)
+    assert t.revision == was && t.num("lunge") == 0.0
+    t.go(0)
+    assert t.panel().parts[0].can_low && t.num("lunge") == 0.30
+}
+
+test "take D while O plays, then O by omission or directly" {
+    let t = four_versions(false)
+    t.take(0, 3)
+    let o = t.panel().parts[0]
+    assert o.kept && o.ch == "D" && o.value == "33 ms" && t.num("hitstop_ms") == 0.0
+    assert o.low == "shorter" && o.high == "longer" && o.at == 2 && !o.can_low && !o.can_high
+    let was = t.revision
+    t.turn(0, 1)
+    assert t.revision == was
+    t.go(0)
+    assert t.num("hitstop_ms") == 33.0
+    t.turn(0, 1)
+    was = t.revision
+    t.take(0, 3)
+    assert t.revision == was && t.num("hitstop_ms") == 46.2
+    t.take(0, 2)
+    assert t.panel().parts[0].ch == "O" && t.num("hitstop_ms") == 0.0 && t.panel().parts[0].amount == 1.0
+    t.take(0, 1)
+    t.take(0, 4)
+    assert t.panel().parts[0].kept && t.panel().parts[0].ch == "O" && t.panel().parts[0].low.is_empty()
+    t.keep(0)
+    assert t.num("hitstop_ms") == 100.0 && !t.panel().parts[0].kept
+}
+
+test "take Y directly or through an untouched part and keep its id and amount" {
+    let t = four_versions(true)
+    assert t.panel().title == "What you had" && t.panel().slots[5].name == "What you had"
+    t.go(0)
+    t.take(0, 5)
+    let y = t.panel().parts[0]
+    assert y.ch == "Y" && y.source == "What you had" && y.low == "shorter" && y.high == "longer"
+    assert y.kept && t.num("hitstop_ms") == 60.0
+    t.take(0, 3)
+    t.take(0, 2)
+    t.turn(0, 1)
+    assert t.num("hitstop_ms") == 84.0
+    let was = t.revision
+    t.take(0, 2)
+    assert t.revision == was
+    let reply = std.json.Value.parse(t.reply("more", "", "s", 1, 1))?
+    assert string_at(reply.get("mix")?, "pause") == "yours" && reply.get("amount")?.get("pause")?.as_f64() == .Some(1.4)
+    let r = four_versions(true)
+    r.reset()
+    assert r.restore(t.live("Game", 0), "Game")
+    assert r.offer(based_four(), 0, true)
+    assert r.num("hitstop_ms") == 84.0 && r.panel().parts[0].at == 3
+}
+
+test "no changes for missing slots, fixed parts or a held mix" {
+    let t = four_versions(true)
+    t.go(0)
+    let was = t.revision
+    t.take(0, 6)
+    t.take(3, 1)
+    t.turn(3, 1)
+    t.turn(0, 0)
+    t.turn(1, 1)
+    t.turn(2, 1)
+    t.take(2, 4)
+    assert t.revision == was && !t.panel().parts[2].can_keep && !t.panel().parts[2].can_high
+    assert t.panel().parts[1].low.is_empty() && t.panel().parts[1].can_keep
+    t.take(1, 2)
+    assert t.flag("flash")
+    assert t.offer(FOUR.replace("four", "next"), 1, false)
+    assert t.panel().held && t.panel().parts[0].low.is_empty() && !t.panel().parts[0].can_high
+    was = t.revision
+    t.turn(0, -1)
+    t.take(0, 1)
+    assert t.revision == was && t.num("hitstop_ms") == 100.0
+}
+
+test "blind slots give no question or marks and refuse take and turn" {
+    let t = sword_round()
+    t.go(1)
+    t.turn(0, 1)
+    t.blind(12)
+    assert t.panel().blind
+    for i in 0..t.panel().slots.len() {
+        t.go(i)
+        let p = t.panel()
+        assert p.parts.is_empty() && p.ask.is_empty() && p.title == "Version ${i + 1}"
+        assert p.slots[i].say.is_empty() && p.slots[i].name == p.title
+        let was = t.revision
+        t.turn(0, -1)
+        t.take(0, 0)
+        assert t.revision == was
+    }
+    t.cancel_blind()
+    assert t.panel().parts[0].split && t.panel().parts[0].at == 3
+}

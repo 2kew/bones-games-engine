@@ -15,6 +15,7 @@ pub struct Game {
     pads: app.Pads
     shaker: app.Shaker
     state: State
+    trial: Vec<Trial> = []
     look: str = ""
     /// 1 prints the tree of picture 40, 2 that of every tenth.
     dump: u64 = 0
@@ -53,6 +54,7 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     if u.canvas.add_image(128, 128, map_picture()) is .Some(i) { s.map = i }
     let g = Game { app: a, frame: f, batch: b, ui: u, paint: ui.Painter.new(), pad: ui.Pad.new(), pads: app.Pads.new(), shaker: app.Shaker.new(), state: s, dump: std.num.parse_u64(setting("BONES_DUMP")) ?? 0, many: std.num.parse_u64(setting("BONES_MANY")) ?? 0 }
     g.island = rhi.caps().compute
+    if app.env("BONES_TRIAL") is .Some(page) { g.trial.push(Trial.new(page)) }
     if g.island { g.models = scene(mut g.batch) }
     g
 }
@@ -70,19 +72,24 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
     if !g.app.begin() { return }
     g.tend_pads()
     let t = g.app.time.to_f32()
-    let gas = if g.app.headless { 0.6 + 0.4 * (t * 0.5).sin() } else { g.app.input.axis(app.KEY_S, app.KEY_W) }
+    let gas = if !g.trial.is_empty() { 0.0f32 } else if g.app.headless { 0.6 + 0.4 * (t * 0.5).sin() } else { g.app.input.axis(app.KEY_S, app.KEY_W) }
     g.state.speed = (g.state.speed + gas * 60.0 * g.app.dt).clamp(0.0, 236.0)
     g.state.revs = 0.2 + (g.state.speed / 55.0).fract() * 0.75
     let start = std.perf.now_ns()
     apply(mut g.ui, g.state, mut g.look)
     let safe = ui.phone_insets(g.app.w.to_f32(), g.app.h.to_f32())
     g.ui.safe = safe
-    g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt)
-    // In browsers the page for the gamepad comes only with this line.
-    g.ui.pads_page(mut g.state.settings, mut g.pad)
-    build(mut g.state, mut g.ui, g.app.dt)
-    g.ui.finish()
-    g.app.keyboard(g.ui.wants_keyboard())
+    if g.trial.is_empty() {
+        g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt)
+        // In browsers the page for the gamepad comes only with this line.
+        g.ui.pads_page(mut g.state.settings, mut g.pad)
+        build(mut g.state, mut g.ui, g.app.dt)
+        g.ui.finish()
+        g.app.keyboard(g.ui.wants_keyboard())
+    } else {
+        g.trial[0].frame(mut g.app, g.pad, mut g.ui.canvas)
+        t = g.trial[0].time
+    }
     if g.state.page is .Canvas { shapes(mut g.ui.canvas, g.state.map) }
     for i in 0..g.many { g.ui.canvas.rect(ui.rect((i % 160).to_f32() * 8.0, (i / 160).to_f32() * 8.0, 6.0, 6.0), ui.Paint { fill: ui.rgba((i * 7919 % 0xffffff).to_u32(), 0.8), radius: 2.0 }) }
     g.build_ns = std.num.min(g.build_ns, std.perf.now_ns() - start)

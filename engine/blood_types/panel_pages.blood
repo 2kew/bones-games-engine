@@ -1,0 +1,201 @@
+namespace blood_types
+
+fn Sheet.version(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel, n: u64) {
+    let v = p.slots[n]
+    let a = Press.Go(n)
+    if s.keys_only {
+        s.target(ui.Rect {}, a)
+        if v.on { s.target(ui.Rect {}, .Replay) }
+        return
+    }
+    let mix = v.on && p.mix()
+    let flag = if mix { "your mix" } else if v.on { "playing" } else if v.ch == "O" { "the game as it was" }
+        else if v.ch == "Y" { "your last answer" } else if v.seconds == 0.0 { "not tried yet" } else { "" }
+    let name = style(15.0 + s.extra, INK, true)
+    let soft = style(13.0 + s.extra, SOFT, false)
+    let room = s.w - 46.0 - if v.on { 86.0 } else { 0.0 }
+    let h = std.f32.max(std.f32.max(s.step, 36.0), c.measure(plain_line(v.name), name, room).1 + 8.0)
+    let row = ui.rect(0.0, s.y, s.w, h)
+    if v.on || s.hot == a { s.fill(row, HOVER) }
+    if v.on { s.fill(ui.rect(-8.0, s.y, 4.0, h), INK) }
+    s.chip(6.0, row.cy() - 12.0, v.ch, 24.0)
+    let text = plain_line(v.name)
+    let size = c.measure(text, name, room)
+    s.marks.push(Mark { r: ui.rect(40.0, row.cy() - size.1 * 0.5, room, size.1), text, font: name })
+    let sw = c.measure(flag, soft, 0.0).0
+    if !flag.is_empty() && c.measure(plain_line(v.name), name, 0.0).0 + 8.0 + sw < room {
+        s.marks.push(Mark { r: ui.rect(40.0 + room - sw, row.cy() - soft.size * 0.625, sw + 1.0, 20.0), text: flag, font: soft })
+    }
+    let trial = ui.rect(s.w - 78.0, row.cy() - s.step * 0.5, 76.0, s.step)
+    // Draw the outline around the full row. The smaller button gets the first hit.
+    if v.on { s.button(trial, .Replay, p.trial(), o.note.is_empty()) }
+    s.target(row, a)
+    s.fill(ui.rect(0.0, row.bottom() - 1.0, row.w, 1.0), LINE)
+    s.y += h
+}
+fn Sheet.summary(mut s: Sheet, mut c: ui.Canvas, ch: str, name: str, detail: str) {
+    if s.keys_only { return }
+    let w = if detail.is_empty() { 0.0f32 } else { std.f32.min(s.w * 0.46, c.measure(plain_line(detail), style(13.0 + s.extra, SOFT, false), 0.0).0 + 3.0) }
+    let h = s.line(mut c, name, 30.0, s.y + 3.0, s.w - w - 38.0, style(14.0, INK, true))
+    let right = s.line(mut c, detail, s.w - w, s.y + 3.0, w, style(13.0, SOFT, false))
+    s.chip(0.0, s.y + 1.0, ch, 21.0)
+    s.y += std.f32.max(24.0, std.f32.max(h, right) + 6.0)
+}
+fn Sheet.mix_title(mut s: Sheet, mut c: ui.Canvas, p: Panel) {
+    if s.keys_only { return }
+    s.chip(0.0, s.y, p.badge, 24.0)
+    let _ = s.line(mut c, "Your mix", 32.0, s.y + 3.0, s.w - 32.0, style(14.0, INK, true))
+    s.y += 29.0
+}
+fn Sheet.mix(mut s: Sheet, mut c: ui.Canvas, p: Panel, receipt: bool) {
+    if s.keys_only { return }
+    let n = p.keeps()
+    let shown = 0u64
+    for r in p.parts {
+        if !r.kept { continue }
+        if !receipt && n >= 4 && shown == 2 { s.para(mut c, "and ${n - shown} more parts", style(14.0, INK, false)); break }
+        s.summary(mut c, r.ch, r.name, r.how())
+        shown += 1
+    }
+    if p.all_set() { s.para(mut c, ALL_SET, style(14.0, SOFT, false)) }
+    else { s.summary(mut c, p.current(), "Everything else", if receipt { p.active() } else { "" }) }
+}
+fn Sheet.hidden(mut s: Sheet, mut c: ui.Canvas, p: Panel) {
+    for n in 0..p.slots.len() {
+        let w = (s.w + 6.0) / p.slots.len().to_f32()
+        s.button(ui.rect(w * n.to_f32(), s.y, w - 6.0, s.step), .Go(n), p.slots[n].ch, p.slots[n].on)
+    }
+    s.y += s.step + 10.0
+    s.para(mut c, p.version(), style(20.0, INK, true))
+    s.para(mut c, HIDDEN, style(14.0, SOFT, false))
+    s.wide(.Replay, p.trial(), true)
+    s.rule()
+    s.offer(mut c, "Is this the one?", "Shows its name. Sends nothing yet.", .Pick, "Pick ${p.current()}", false)
+    s.offer(mut c, "Had enough?", "", .Stop, "Show the names", false)
+}
+fn Sheet.adjust_parts(mut s: Sheet, mut c: ui.Canvas) {
+    s.offer(mut c, "Turn parts up or down", "Or mix in parts of other versions.", .Adjust, "$ADJUST  ›", false)
+}
+fn Sheet.contents(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel) {
+    let title = style(20.0, INK, true)
+    let body = style(14.0, INK, false)
+    let dim = style(14.0, SOFT, false)
+    if p.blind { return s.hidden(mut c, p) }
+    if o.adjust { return s.parts(mut c, o, p) }
+    if !o.refusal.is_empty() {
+        s.para(mut c, REFUSED, style(15.0, INK, true))
+        s.para(mut c, o.refusal, body)
+    }
+    if o.comment {
+        if o.upright && !p.slots.is_empty() {
+            let from = if p.held { "your mix" } else { p.current() }
+            s.para(mut c, "New versions start from $from as you have it now.", dim)
+        }
+        if !p.slots.is_empty() { return }
+    }
+    if !o.refused_note.is_empty() { s.para(mut c, "Earlier note: ${o.refused_note}", body) }
+    if p.reload {
+        s.para(mut c, "New versions are ready", title)
+        s.para(mut c, p.reload_text(o), body)
+        if o.web { s.wide(.Restart, "Reload", false) }
+    }
+    if !p.reason.is_empty() {
+        s.para(mut c, "Couldn't load the new versions.", style(15.0, INK, true))
+        s.para(mut c, "$GAME_SAME ${p.reason}", body)
+    }
+    if o.receipt {
+        s.para(mut c, "You chose ${p.subject()}.", title)
+        s.para(mut c, o.delivery_text(p), body)
+        s.rule()
+        if p.mix() && !p.held { s.mix(mut c, p, true) }
+        else if p.held { for r in p.parts { s.summary(mut c, "", r.name, r.value) } }
+        else { s.summary(mut c, p.current(), p.active(), "") }
+        s.y += 5.0
+        s.para(mut c, "Changed your mind? Go back and choose again.", dim)
+        return
+    }
+    if o.reveal && p.revealed {
+        let pick = if p.picked() == "Your mix" { "your mix" } else if p.original { "Original" } else { "${p.current()}, ${p.picked()}" }
+        s.para(mut c, "You picked $pick.", title)
+        for v in p.reveal {
+            s.rule()
+            s.summary(mut c, v.ch, v.name, if v.on { "your pick" } else { "" })
+        }
+        s.y += 5.0
+        s.para(mut c, o.omitted, dim)
+        if p.freed > 0 { s.para(mut c, "Your own changes were undone.", dim) }
+        return
+    }
+    if p.slots.is_empty() {
+        s.para(mut c, "What feels wrong?", title)
+        s.para(mut c, "Say it in your own words. Your agent sends versions you can try right here.", body)
+        return
+    }
+    for n in 0..p.slots.len() { s.version(mut c, o, p, n) }
+    // In a short window keep the way into the parts above a long mix.
+    if s.short && !p.held {
+        s.y += 2.0
+        s.adjust_parts(mut c)
+        s.rule()
+    }
+    s.y += if o.touch && !o.upright { 5.0 } else { 7.0 }
+    if p.held { return s.para(mut c, p.say(), dim) }
+    if p.mix() {
+        s.mix_title(mut c, p)
+        s.mix(mut c, p, false)
+        s.y += 5.0
+    } else if !s.keys_only {
+        // Keep the controls still when switching between short and long descriptions.
+        let font = style(14.0 + s.extra, SOFT, false)
+        let h = c.measure(ORIGINAL_SAY, font, s.w).1
+        for v in p.slots {
+            if !v.say.is_empty() { h = std.f32.max(h, c.measure(plain_line(v.say), font, s.w).1) }
+        }
+        let _ = s.line(mut c, p.say(), 0.0, s.y, s.w, dim)
+        s.y += h + if s.short { 3.0 } else { 5.0 }
+    }
+    if !s.short || p.can_blind { s.rule() }
+    if !s.short { s.adjust_parts(mut c) }
+    if p.can_blind { s.offer(mut c, "Can't decide?", "Compare with the names hidden.", .Blind, "Hide the names", false) }
+}
+fn Sheet.answers(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel) {
+    if p.blind { return }
+    s.rule()
+    if o.adjust || o.receipt { return s.wide(.Replay, p.trial(), true) }
+    let empty = p.slots.is_empty()
+    let note = !o.note.trim().is_empty()
+    let status = o.delivery_text(p)
+    if !empty && !o.comment {
+        let aside = p.original && p.keeps() > 0
+        let detail = if aside { "Without the parts you set." } else if p.original { "Tells your agent to leave it as it was." } else { "Tells your agent to build it in." }
+        if note { detail.push(" Your note goes with it.") }
+        s.offer(mut c, if p.original { "Liked it better before?" } else { "Like this one?" }, detail,
+            if p.can_use { .Use } else { .None }, "Choose ${p.subject()}", false)
+        let question = if status.is_empty() { "Not quite?" } else { status }
+        if o.mobile() {
+            let sample = if note && !s.keys_only { fit(mut c, o.note, style(13.0 + s.extra, SOFT, false), s.w - 154.0) } else { "Say what to change." }
+            return s.offer(mut c, question, sample, .Note, COMMENT, false)
+        }
+        s.y += 6.0
+        s.para(mut c, question, style(14.0, INK, true))
+        s.para(mut c, if aside { "New versions start from here, with the parts you set." } else { "Say what to change to get new versions." }, style(14.0, SOFT, false))
+    } else { s.para(mut c, status, style(14.0, INK, true)) }
+    if o.controller && !o.editing {
+        let hint = "Typing needs a keyboard."
+        if !empty { hint.push(" You can ask without a note.") }
+        s.para(mut c, hint, style(13.0, SOFT, false))
+        if empty { return }
+    } else {
+        let field = ui.rect(0.0, s.y, s.w, std.f32.max(36.0, s.step))
+        s.fill(field, INK)
+        s.target(field, .Note)
+        s.y = field.bottom() + 4.0
+    }
+    let solid = note
+    s.wide(.Send, if empty { "Ask for versions" } else { ASK_MORE }, solid)
+    if !s.keys_only && o.typing() && !o.mobile() {
+        let key = ui.rect(s.w - 54.0, s.y - 14.0 - s.step * 0.5, 43.0, 20.0)
+        s.marks.push(Mark { r: key, fill: if solid { INK } else { PAPER }, edge: EDGE, border: 1.0 })
+        s.label(key, "Enter", 12.0, if solid { PAPER } else { INK })
+    }
+}
