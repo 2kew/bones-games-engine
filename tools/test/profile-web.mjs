@@ -10,7 +10,7 @@ const burn = 'const burn = ms => { const t = performance.now(); while (performan
 const game = how => `${burn} { const real = WebAssembly.instantiate; WebAssembly.instantiate = async (m, i) => { const r = await real(m, i), X = r.exports ?? r.instance.exports, e = { ...X, bones_frame: g => { ${how}; return X.bones_frame(g) } }; return { exports: e } } }`
 const LOADS = {
   calm: undefined,
-  game: game('burn(25)'),
+  game: game('if (globalThis.playing) burn(25)'), // let the profiler learn the beat of the screen before the game misses beats
   pause: game('if (globalThis.playing && !globalThis.paused) { globalThis.paused = true; burn(150) }'),
   // Work inside a pass that the game times itself: as many rounds as take this machine's GPU 60 ms, found before the game begins.
   // Only some frames are timed, so the pass is known in the others by its number among the compute passes since the last submit.
@@ -37,7 +37,8 @@ const cases = {
   'the names of the timers are those of engine/agent': async () => { const text = readFileSync('engine/agent/profile.blood', 'utf8'), perf = readFileSync('engine/rhi/web/perf.js', 'utf8'), ours = Object.fromEntries([...text.matchAll(/\((\d+)u64, "([^"]+)"\)/g)].map(m => [m[1], m[2]])), theirs = Object.fromEntries([...perf.slice(0, perf.indexOf('for (let i')).matchAll(/(\d+): '([^']+)'/g)].map(m => [m[1], m[2]])); return Object.keys(ours).length > 30 && JSON.stringify(ours) === JSON.stringify(theirs) || JSON.stringify([ours, theirs]) },
   'the panel says when a browser rounds GPU times, and only then': async () => { const say = step => sum(Array.from({ length: 30 }, (_, i) => { const v = .3 + i * .0137, p = step ? Math.round(Math.round(v / step) * step * 1000) / 1000 : Math.round(v * 1000) / 1000; return { gap: 16.7, game: 1, page: 2, gpu: p, passes: { 1: p }, calls: { draws: 1, bytes: 1, submits: 1 } } }), 60).rough; return say(.1) && say(.065536) && !say(0) || `${say(.1)} ${say(.065536)} ${say(0)}` },
   'a calm game is held up by nothing, its parts are its whole, and the browser counts the same': calmly,
-  'a slow game is the page thread, by as much as it was slowed': async () => { const { d, v, says } = await run(LOADS.game); return v.by === 'the page thread' && near(d.parts.game.p50, 25, 32) && near(d.gap.p50, 30, 52) || says },
+  // The browser dates pictures in whole beats. The nearest to 25 ms is two at 60 Hz (33.3 ms), four at 144 Hz (27.8 ms).
+  'a slow game is the page thread, by as much as it was slowed': async () => { const { d, v, says } = await run(LOADS.game), beats = Math.round(25 / d.budget); return v.by === 'the page thread' && near(d.parts.game.p50, 25, 32) && near(d.gap.p50, Math.min(30, beats * d.budget - 1), 52) || says },
   'a slow pass is the GPU, with the name of the pass': async () => { const { d, v, says } = await run(LOADS.gpu, { seconds: 4 }); return v.by === 'the GPU' && /bloom/.test(v.text) && d.parts.game.p50 < 8 && (d.busy > .9 || crowded()) || says },
   'a page that waits in submit for a full GPU is not to blame': async () => { if (!calm) return 'there was no calm run'; const d = structuredClone(calm); d.late = 1; d.fps = 7; d.busy = 1; d.gpu.p50 = 94; d.passes.bloom.p50 = 88; d.parts.submit.p50 = 134; d.page.p50 = 136; const full = verdict(d); d.busy = .4; d.gpu.p50 = 5; return full.by === 'the GPU' && /bloom/.test(full.text) && verdict(d).by === 'the page thread' || JSON.stringify([full, verdict(d)]) },
   'much sent is named with its bytes': async () => { const { d, says } = await run(LOADS.upload); return d.calls.bytes.max > 48 << 20 && Object.keys(d.parts).toSorted((a, b) => d.parts[b].p95 - d.parts[a].p95)[0] === 'upload' || says },
