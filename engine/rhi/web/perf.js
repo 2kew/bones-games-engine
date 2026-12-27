@@ -1,7 +1,7 @@
 // What a frame costs in a browser. host.js fetches this for BONES_PROFILE=1 in the address, or at Ctrl+Alt+P, and never otherwise.
 // It hooks itself into the browser's WebGPU classes, into requestAnimationFrame and around the host's functions, so that host.js needs no
 // code of its own for it. Nothing here needs a page: it also runs in a worker. What `perf()` gives stands in docs/PERFORMANCE.md.
-const [IDLE, GAME, ENCODE, UPLOAD, SUBMIT, PRESENT, HOST] = [0, 1, 2, 3, 4, 5, 6], KEEP = 18000, PAUSE = 34, HZ = [30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240]
+const [IDLE, GAME, ENCODE, UPLOAD, SUBMIT, PRESENT, HOST] = [0, 1, 2, 3, 4, 5, 6], KEEP = 18000, PAUSE = 34, HZ = [30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180, 200, 240, 360]
 // The timer slots of the engine's passes, as in engine/agent/profile.blood.
 const SLOTS = { 1: 'opaque', 2: 'late', 3: 'post', 13: 'effects', 14: 'effect light', 15: 'effect sorting', 16: 'behind glass', 18: 'before glass', 19: 'sky cube', 20: 'sky air', 21: 'sky clouds', 22: 'sky shadow', 23: 'sky fog', 24: 'sky capture', 25: 'light cells', 26: 'ambient occlusion', 27: 'resolve', 28: 'bloom', 29: 'exposure', 30: 'final', 47: 'bounce probe rays', 48: 'bounce probes', 49: 'bounce surface', 50: 'bounce screen rays', 51: 'bounce filter', 52: 'mesh culling', 53: 'mesh depth', 54: 'mesh culling again', 55: 'mesh shadows', 56: 'water', 57: 'forest', 58: 'grass', 59: 'copies for late', 60: 'roofs', 61: 'ui', 62: 'ui blur', 63: 'sprite lights', 64: 'sprites' }
 for (let i = 0; i < 4; i++) SLOTS[31 + i] = `sun shadow ${i + 1}`
@@ -33,11 +33,10 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     if (frames.length > KEEP * 1.2) { const n = frames.length - KEEP; frames.splice(0, n); dropped += n }
   }
   // Every call of a beat of the screen gets the same time. A beat in which the game did not run belongs to the frame before it.
-  // To tell how fast the screen is, keep the gaps in which the game had time to spare, as well as all gaps.
-  const clear = [], keep = (l, d) => { if (l.length >= 240) l.splice(0, 120); l.push(d) }
+  // To tell how fast the screen is, keep each gap, and whether the game had time to spare in it.
   let previous, done = 0
   const beat = t0 => {
-    if (t0 !== previous) { const d = t0 - previous; if (d > 0) { keep(beats, d); if (now() - done > 1) keep(clear, d) } previous = t0 }
+    if (t0 !== previous) { if (beats.length > 240) beats.splice(0, 120); if (t0 > previous) beats.push([t0 - previous, now() - done > 1]); previous = t0 }
     if (t0 === rec.at || !rec.ran && !rec.pictures) return; close(); rec = fresh(t0) }
   const raf = G.requestAnimationFrame?.bind(G)
   if (raf) G.requestAnimationFrame = f => raf(t0 => { beat(t0); enter(HOST); try { f(t0) } finally { timers(); enter(IDLE); done = since; open = null } })
@@ -99,16 +98,15 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     if (known < ms / 2) { const f = frays.filter(f => f.at < r.at && f.end > r.at - ms).flatMap(f => f.ran); text.push(...f.slice(0, 3)); if (!f.length) text.push('neither the page nor its GPU work: the browser, or other programs') }
     return { at: round(r.at + zero), ms: round(ms), what: text.join(', '), loading: r.loading } }
   const plain = r => { const o = { n: r.n, at: round(r.at + zero), gap: round(r.gap) }; for (const k of ['game', 'encode', 'upload', 'submit', 'present', 'host', 'page']) o[k] = round(r[k]); o.gpu = r.gpu; o.passes = r.passes; o.late = r.late; o.calls = r.calls; o.quality = r.quality; o.heap = r.heap; o.wasm = r.wasm; o.loading = r.loading; o.pictures = r.pictures; if (r.zones.length) o.zones = r.zones.map(z => [z.name, round(z.at + zero), round(z.ms), z.depth]); if (r.spans) o.spans = Object.fromEntries(Object.entries(r.spans).map(([k, [a, b]]) => [k, [round(a + shift + zero), round(b - a)]])); return o }
-  const rates = HZ.concat(180, 200, 360).sort((a, b) => a - b)
-  let known = 0
+  let guess = 0
   const hz = () => {
     if (beats.length < 20) return 0
-    const rate = l => { const d = [...l].sort((a, b) => a - b), f = 1000 / d[d.length >> 2]; return HZ.find(h => Math.abs(h - f) < h * .04) ?? Math.round(f) }
-    const rounded = beats.every(Number.isInteger), whole = h => beats.filter(d => { const n = d * h / 1000; return Math.abs(n - Math.round(n)) < (rounded ? h / 1000 : .08) }).length >= beats.length * .95
-    // Fewer than 20 calm beats yet? Try the slowest usual screen of at least 60 Hz whose whole beats fit nearly all gaps.
-    // Two things can fool this guess: every other beat missed from the start, and a variable screen under heavy load.
-    if (clear.length >= 20) known = rate(clear); else if (!known || !whole(known)) known = rates.find(h => h >= 60 && whole(h)) ?? 0
-    return Math.max(rate(beats), whole(known) ? known : 0) }
+    const d = beats.map(b => b[0]).sort((a, b) => a - b), f = 1000 / d[d.length >> 2], rate = HZ.find(h => Math.abs(h - f) < h * .04) ?? Math.round(f)
+    const fits = h => d.filter(x => { const n = x * h / 1000; return Math.abs(n - Math.round(n)) < .08 }).length >= d.length * .95
+    // Most gaps with time to spare tell the rate. Otherwise try the slowest usual screen of at least 60 Hz whose whole beats fit nearly all gaps.
+    // That guess fails when every other beat was missed from the start, when a game nearly fills each beat of a slower screen, and on a variable screen.
+    if (beats.filter(b => b[1]).length > beats.length / 2) guess = rate; else if (!guess || !fits(guess)) guess = HZ.find(h => h >= 60 && fits(h)) ?? 0
+    return Math.max(rate, guess) }
   const info = () => { const a = ctx?.adapter, [width, height] = ctx?.size() ?? [0, 0]; return { adapter: a ? [a.vendor, a.architecture, a.description].filter(Boolean).join(' ') : '', cores: G.navigator?.hardwareConcurrency ?? 0, dpr: ctx?.dpr?.() ?? G.devicePixelRatio ?? 1, width, height, threads: ctx?.threads() ?? 1, worker: typeof document === 'undefined', hz: hz() } }
   const told = (frames, pauses) => ({ v: 1, info: info(), load: [...(typeof document === 'undefined' ? [] : came()), ...[...load].map(([name, s]) => ({ name, at: s.at, end: s.end }))].map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) })), slots: SLOTS, frames, long: pauses.map(why) }), whole = () => told([], long.slice(-50))
   /** Gives a function that gives what gathered since it was last called. Each has a place of its own. A frame whose GPU times are still on their way comes the next time. */

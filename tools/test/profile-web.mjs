@@ -43,9 +43,9 @@ const screens = () => {
       performance.now = () => t; globalThis.requestAnimationFrame = f => { next = f }
       const p = start(), context = { getCurrentTexture() {} }, read = p.join({ device: { webgl: true, context }, size: () => [1, 1], threads: () => 1, memory: () => 0, late: () => 0, loading: () => false })
       const game = p.game({ bones_frame() { t += work; context.getCurrentTexture() } })
-      return (rate, ms, skip = 0) => {
+      return (rate, ms, skip = 0, wait = 0) => {
         const beat = 1000 / rate; work = ms
-        for (let i = 1; i <= (skip ? 1200 : 400); i++) { at = Math.max(at + beat, Math.floor(t / beat) * beat); if (skip && i % skip === 0) at += beat; t = Math.max(t, at); requestAnimationFrame(game.bones_frame); next(at) }
+        for (let i = 1; i <= (skip || wait ? 1200 : 400); i++) { at = Math.max(at + beat, Math.floor(t / beat) * beat); if (skip && i % skip === 0) at += beat; t = Math.max(t, at) + (wait && i % wait === 0 ? 1.5 : 0); requestAnimationFrame(game.bones_frame); next(at) }
         return read()
       }
     }
@@ -61,6 +61,11 @@ const screens = () => {
     if (screen()(180, 600 / 180).info.hz !== 180) bad.push('in time at 180')
     const move = screen()
     if (move(144, 10).info.hz !== 144 || move(60, 10).info.hz !== 60) bad.push('busy from 144 to 60')
+    // The browser's own work makes some callbacks of a slow game begin late, as if it had time to spare.
+    if (screen()(144, 25.5, 0, 20).info.hz !== 144) bad.push('slow at 144, one callback in twenty late')
+    const full = screen()
+    if (full(144, 1).info.hz !== 144 || full(60, 16).info.hz !== 60) bad.push('calm at 144, then nearly full at 60')
+    if (screen()(110, 8.8).info.hz !== 110) bad.push('nearly full at 110')
     return bad.join('; ') || true
   } finally { performance.now = real; if (raf) globalThis.requestAnimationFrame = raf; else delete globalThis.requestAnimationFrame }
 }
