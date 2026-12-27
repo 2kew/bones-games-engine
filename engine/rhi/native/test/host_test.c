@@ -141,7 +141,53 @@ static void fingers(void) { setenv("BONES_HEADLESS", "0", 1); setenv("SDL_VIDEO_
   uint32_t k = bones_plat_poll(q, N(q)); CHECK(k == 4); for (uint32_t i = 0; i < k; i++) CHECK(q[i * 6] == (i % 2 ? 13u : 11u) && q[i * 6 + 1] == 7); }
 #endif
 static void odd_numbers(void) { bones_plat_rumble(0, 9.0f, NAN, 10); bones_plat_rumble(9, -1.0f, 1.0f, 10); }
-#ifndef _WIN32
+#ifdef _WIN32
+static int dial(const char *p) { const char *s = strrchr(p, '\\'), *d = s; while (d > p && d[-1] != '\\') d--; char n[300]; snprintf(n, sizeof n, "\\\\.\\pipe\\%.*s-%s", (int)(s - d), d, s + 1); HANDLE h = CreateFileA(n, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL); if (h == INVALID_HANDLE_VALUE) return -1; return _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY); }
+static double now(void) { return (double)GetTickCount64() / 1000; }
+static DWORD WINAPI dribble(void *s) { for (int i = 0; i < 200; i++) { if (write((int)(intptr_t)s, "x", 1) != 1) break; usleep(10000); } return 0; }
+static const char *link_at(void) { static char p[300]; snprintf(p, sizeof p, "%s\\bones-link-%d\\s", getenv("TEMP"), getpid()); setenv("BONES_LINK", p, 1); setenv("BONES_LINK_TOKEN", "0123456789abcdef", 1); return p; }
+// The same as on Unix below, with a thread for the child. A pipe has one place to wait in, so whoever hangs up says so before the next one dials.
+static void link_lines(void) { const char *p = link_at(); uint8_t o[64]; CHECK(bones_plat_link_recv(0, o, 64) == 0);
+  int s = dial(p); write(s, "wrong\n", 6); CHECK(bones_plat_link_recv(20, o, 64) == 0); CHECK(read(s, o, 1) == 0); close(s);
+  s = dial(p); write(s, "0123456789abcdef\n\nhello\nmore", 28); CHECK(bones_plat_link_recv(200, o, 64) == 5 && !memcmp(o, "hello", 5)); write(s, " here\n", 6); CHECK(bones_plat_link_recv(200, o, 64) == 9 && !memcmp(o, "more here", 9)); bones_plat_link_send(S("yes")); CHECK(read(s, o, 64) >= 3);
+  HANDLE h = CreateThread(NULL, 0, dribble, (void *)(intptr_t)s, 0, NULL); double t = now(); CHECK(bones_plat_link_recv(100, o, 64) == 0); CHECK(now() - t < 0.5); WaitForSingleObject(h, INFINITE); CloseHandle(h); close(s); while (bones_plat_link_recv(0, o, 64) > 0) {}
+  s = dial(p); write(s, "0123456789abcdef\ngo\n", 20); int32_t n; while ((n = bones_plat_link_recv(100, o, 64)) != 2) CHECK(n >= 0); t = now(); static uint8_t big[1 << 20]; memset(big, 'z', sizeof big); for (int i = 0; i < 8; i++) bones_plat_link_send(big, sizeof big); CHECK(now() - t > 2 && now() - t < 8); close(s); }
+// Who reads slowly but steadily is waited for, though all of it takes longer than the three seconds in which nothing may be taken.
+static DWORD WINAPI sip(void *s) { static char b[4096]; int got = 0, k; while (got < 131073 && (k = read((int)(intptr_t)s, b, sizeof b)) > 0) { got += k; usleep(250000); } return (DWORD)got; }
+static void link_slow(void) { const char *p = link_at(); uint8_t o[64]; CHECK(bones_plat_link_recv(0, o, 64) == 0); int s = dial(p); write(s, "0123456789abcdef\ngo\n", 20); CHECK(bones_plat_link_recv(200, o, 64) == 2);
+  static uint8_t big[131072]; memset(big, 'z', sizeof big); DWORD all; HANDLE h = CreateThread(NULL, 0, sip, (void *)(intptr_t)s, 0, NULL); double t = now(); bones_plat_link_send(big, sizeof big); CHECK(now() - t > 3.2); WaitForSingleObject(h, INFINITE); CHECK(GetExitCodeThread(h, &all) && all == sizeof big + 1); CloseHandle(h);
+  write(s, "on\n", 3); CHECK(bones_plat_link_recv(200, o, 64) == 2 && !memcmp(o, "on", 2)); close(s); }
+// Which names begin no folder of the game: `C:name` does not, though a drive is named.
+static void drives(void) { char dir[300], f[400], name[64]; snprintf(dir, sizeof dir, "%s\\bones-drives-%d", getenv("TEMP"), getpid()); CHECK(!_mkdir(dir) && !_chdir(dir)); snprintf(f, sizeof f, "%s\\a", dir); FILE *h = fopen(f, "wb"); CHECK(h && fwrite("abc", 1, 3, h) == 3); fclose(h); setenv("BONES_ASSETS", "nowhere", 1);
+  uint8_t o[8]; snprintf(name, sizeof name, "%.2sa", dir); char fore[400]; snprintf(fore, sizeof fore, "%s/a", dir); const char *full[] = { f, f + 2, fore }, *not[] = { name, "a" }; CHECK(dir[1] == ':');
+  for (size_t i = 0; i < N(full); i++) { uint32_t t = bones_plat_file_open(S(full[i])); CHECK(bones_plat_file_size(t) == 3); bones_plat_file_read(t, o, 0); } for (size_t i = 0; i < N(not); i++) { uint32_t t = bones_plat_file_open(S(not[i])); CHECK(bones_plat_file_size(t) == -2); bones_plat_file_read(t, o, 0); }
+  remove(f); CHECK(!_chdir("..")); _rmdir(dir); }
+// What is particular to a pipe, and what Unix gives for nothing: who may open it, waiting without work, and the ends of its clients.
+static void link_pipe(void) { const char *p = link_at(); uint8_t o[64], none[1]; CHECK(bones_plat_link_recv(0, none, 0) == 0); int s = dial(p), next; CHECK(s >= 0);
+  // This user and nobody else, no name under which another program could listen too, and no handle for programs that the game starts.
+  union { TOKEN_USER u; char room[256]; } me; HANDLE t; DWORD k; CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t) && GetTokenInformation(t, TokenUser, &me, sizeof me, &k)); CloseHandle(t); PACL a; PSECURITY_DESCRIPTOR d; ACCESS_ALLOWED_ACE *e;
+  CHECK(!GetSecurityInfo((HANDLE)_get_osfhandle(s), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &a, NULL, &d)); CHECK(a && a->AceCount == 1 && GetAce(a, 0, (void **)&e) && e->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid(&e->SidStart, me.u.User.Sid)); LocalFree(d);
+  // Nobody says a word: the wait takes its time and no work.
+  FILETIME x, sys0, usr0, sys1, usr1; GetProcessTimes(GetCurrentProcess(), &x, &x, &sys0, &usr0); double from = now(); CHECK(bones_plat_link_recv(500, o, 64) == 0); CHECK(now() - from > 0.4 && now() - from < 2); GetProcessTimes(GetCurrentProcess(), &x, &x, &sys1, &usr1); CHECK(sys1.dwLowDateTime - sys0.dwLowDateTime + usr1.dwLowDateTime - usr0.dwLowDateTime < 1500000);
+  // A client that sends no token is not told anything, and holds nobody up longer than it stays.
+  bones_plat_link_send(S("secret")); CHECK(PeekNamedPipe((HANDLE)_get_osfhandle(s), NULL, 0, NULL, &k, NULL) && k == 0); write(s, "\nstate\n", 7); CHECK(bones_plat_link_recv(20, o, 64) == 0 && read(s, o, 1) == 0); close(s);
+  s = dial(p); close(s); CHECK(bones_plat_link_recv(20, o, 64) == 0); static const char *bad[] = { "0123456789abcdefx\nstate\n", "0123456789abcde\nstate\n" }; for (size_t i = 0; i < N(bad); i++) { s = dial(p); write(s, bad[i], (unsigned)strlen(bad[i])); CHECK(bones_plat_link_recv(20, o, 64) == 0 && read(s, o, 1) == 0); close(s); }
+  // One at a time: the second is there already, and is heard when the first leaves.
+  s = dial(p); write(s, "0123456789abcdef\none\n", 21); CHECK(bones_plat_link_recv(200, o, 64) == 3); next = dial(p); CHECK(next >= 0); write(next, "0123456789abcdef\ntwo\n", 21); CHECK(bones_plat_link_recv(50, o, 64) == 0); close(s); CHECK(bones_plat_link_recv(200, o, 64) == 3 && !memcmp(o, "two", 3));
+  // A line without an end. What was sent before the end of a client still arrives there.
+  static char line[70000]; memset(line, 'y', sizeof line); bones_plat_link_send(S("last")); HANDLE h = (HANDLE)_get_osfhandle(next); DWORD way = PIPE_READMODE_BYTE | PIPE_NOWAIT; CHECK(SetNamedPipeHandleState(h, &way, NULL, NULL)); for (size_t at = 0; at < sizeof line;) { if (!WriteFile(h, line + at, (DWORD)(sizeof line - at < 4096 ? sizeof line - at : 4096), &k, NULL)) break; at += k; if (bones_plat_link_recv(1, o, 64)) break; } way = PIPE_READMODE_BYTE; SetNamedPipeHandleState(h, &way, NULL, NULL); int got = 0, some; while ((some = read(next, o + got, (unsigned)(64 - got))) > 0) got += some; CHECK(got == 5 && !memcmp(o, "last\n", 5)); close(next);
+  // Clients who come and go, one after the other: each finds the pipe.
+  for (int i = 0; i < 200; i++) { s = dial(p); CHECK(s >= 0); write(s, "0123456789abcdef\nhi\n", 20); CHECK(bones_plat_link_recv(1000, o, 64) == 2); bones_plat_link_send(S("yes")); CHECK(read(s, o, 64) >= 3); close(s); } CHECK(bones_plat_link_recv(20, o, 64) == 0);
+  // The first one is the last one, but a stranger does not count.
+  DWORD had, has; GetProcessHandleCount(GetCurrentProcess(), &had); setenv("BONES_LINK_ONCE", "1", 1); s = dial(p); write(s, "wrong\n", 6); CHECK(bones_plat_link_recv(20, o, 64) == 0); close(s); s = dial(p); write(s, "0123456789abcdef\nend\n", 21); CHECK(bones_plat_link_recv(200, o, 64) == 3); close(s); CHECK(bones_plat_link_recv(200, o, 64) == -1 && bones_plat_link_recv(0, none, 0) == -1 && dial(p) == -1);
+  // The pipe and its three events are given back.
+  GetProcessHandleCount(GetCurrentProcess(), &has); CHECK(has == had - 4); }
+// Without a token, with a short one, or with a name that is too long there is no pipe; nor where somebody else has it already.
+static void link_off(void) { const char *p = link_at(); char name[400], far_[400]; memset(far_, 'a', 260); far_[260] = 0; snprintf(name, sizeof name, "C:\\x\\%s", far_); uint8_t o[1]; int how = atoi(getenv("LINK_OFF"));
+  if (how == 0) unsetenv("BONES_LINK_TOKEN"); if (how == 1) setenv("BONES_LINK_TOKEN", "0123456789abcde", 1); if (how == 2) setenv("BONES_LINK", name, 1); if (how == 3) unsetenv("BONES_LINK");
+  if (how == 4) { snprintf(name, sizeof name, "\\\\.\\pipe\\bones-link-%d-s", getpid()); CHECK(CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX, 0, 2, 64, 64, 0, NULL) != INVALID_HANDLE_VALUE); }
+  CHECK(bones_plat_link_recv(0, o, 1) == -1); if (how != 4) CHECK(dial(p) == -1); }
+#else
 static int dial(const char *p) { struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s", p); int s = socket(AF_UNIX, SOCK_STREAM, 0); CHECK(!connect(s, (struct sockaddr *)&a, sizeof a)); return s; }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void link_lines(void) { char p[64]; snprintf(p, sizeof p, "/tmp/bones-link-%d", getpid()); setenv("BONES_LINK", p, 1); setenv("BONES_LINK_TOKEN", "0123456789abcdef", 1); uint8_t o[64]; CHECK(bones_plat_link_recv(0, o, 64) == 0);
@@ -242,12 +288,13 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
 #ifdef __GLIBC__
   { "leaving", leaving },
 #endif
-#ifndef _WIN32 // These need fork, links between files, a Unix socket, or functions of SDL that its DLL keeps to itself.
-  { "fingers", fingers }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
+#ifndef _WIN32 // These need fork, links between files, or functions of SDL that its DLL keeps to itself.
+  { "fingers", fingers }, { "files", files }, { "released", released }, { "unopened", unopened },
 #endif
 #ifdef _WIN32
-  { "direct3d", direct3d, "BONES_BACKEND=dx12" },
+  { "direct3d", direct3d, "BONES_BACKEND=dx12" }, { "link_pipe", link_pipe }, { "link_slow", link_slow }, { "drives", drives }, { "link_no_token", link_off, "LINK_OFF=0" }, { "link_short_token", link_off, "LINK_OFF=1" }, { "link_long_name", link_off, "LINK_OFF=2" }, { "link_not_asked", link_off, "LINK_OFF=3" }, { "link_taken", link_off, "LINK_OFF=4" },
 #endif
+  { "link_lines", link_lines },
   { "pads", pads, "BONES_HEADLESS=0" }, { "pads_no_window", pads, "BONES_HEADLESS=1" }, { "pace", pace }, { "frame_time", frame_time }, { "bad_descriptors", bad_descriptors }, { "heeded_group", heeded, "BONES_HEED=g" }, { "heeded_view", heeded, "BONES_HEED=v" }, { "heeded_copy", heeded, "BONES_HEED=c" }, { "heeded_read", heeded, "BONES_HEED=b" }, { "heeded_shader", heeded, "BONES_HEED=s" }, { "ray_calls", ray_calls }, { "bad_layouts", bad_layouts }, { "bad_pipelines", bad_pipelines }, { "bad_streams", bad_streams }, { "handles", handles }, { "many_handles", many_handles }, { "shader_messages", shader_messages }, { "reads", reads }, { "later_parts", later_parts }, { "later_parts_lazy", later_parts, "BONES_LAZY=1" }, { "small_outputs", small_outputs }, { "size_zero", odd_sizes, "BONES_SIZE=0x0" }, { "size_one", odd_sizes, "BONES_SIZE=1x1" }, { "size_huge", odd_sizes, "BONES_SIZE=99999x3" }, { "size_overflow", odd_sizes, "BONES_SIZE=4294967297x7" }, { "size_words", odd_sizes, "BONES_SIZE=big" }, { "no_gpu", no_gpu }, { "resizing", resizing }, { "no_adapter", no_adapter }, { "not_drawn", not_drawn }, { "only_defaults", only_defaults }, { "lost_device", lost_device }, { "used_after_destroy", used_after_destroy }, { "timers", timers }, { "timers_lazy", timers, "BONES_LAZY=1" }, { "odd_numbers", odd_numbers } };
 int main(int argc, char **argv) { if (argc > 2 && !strcmp(argv[1], "--run")) { for (size_t i = 0; i < N(CASES); i++) if (!strcmp(argv[2], CASES[i].name)) { alarm(60); if (CASES[i].env) putenv((char *)CASES[i].env); CASES[i].run(); fflush(NULL); _exit(0); } return 2; }
   int bad = 0, st; pid_t p[N(CASES)] = { 0 }, q; size_t next = 0, busy = 0; // eight at a time

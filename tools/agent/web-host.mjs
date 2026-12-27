@@ -3,12 +3,13 @@
 import { createServer as http } from 'node:http'
 import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
-import { join, extname, sep } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { join, dirname, extname, sep } from 'node:path'
+import { WIN, alive, door } from './core.mjs'
 import { launch, shoot, ISOLATED } from '../browser.mjs'
 import { started, PATIENCE } from './web-start.mjs'
 
-const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), token = Buffer.from(process.env.BONES_LINK_TOKEN), [width, height] = size.split('x').map(Number), root = realpathSync(dir)
+const { dir, set, size, script, stays } = JSON.parse(process.env.BONES_WEB), token = Buffer.from(process.env.BONES_LINK_TOKEN), [width, height] = size.split('x').map(Number), root = realpathSync(dir)
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
 const srv = http((q, r) => {
   try {
@@ -24,7 +25,10 @@ const old = process.env.GPU === 'webgl2', browser = await launch(old)
 let errors = 0; const quit = async () => { await browser.close().catch(() => {}); process.exit(0) }
 // Nobody asked anything for 15 minutes: whoever started this is gone.
 let idle = setTimeout(quit, 900000); const awake = () => { clearTimeout(idle); idle = setTimeout(quit, 900000) }
-process.on('SIGTERM', quit); browser.on('disconnected', () => process.exit(1))
+// Windows ends a program at once, without a word before. There whoever wants this to end puts a file beside the socket, or takes the folder of the run away; and what nobody asked to keep
+// ends with whoever started it. It waits until the browser has closed, which holds the files of its profile until then.
+const by = process.ppid; let over = false; if (WIN) { const look = setInterval(() => { const at = process.env.BONES_LINK; if (existsSync(dirname(at)) && !existsSync(at + '.quit') && (stays || alive(by))) return; clearInterval(look); setTimeout(() => process.exit(0), 5000); over = true; quit() }, 200) }
+process.on('SIGTERM', quit); browser.on('disconnected', () => over || process.exit(1))
 const page = await browser.newPage({ viewport: { width, height } })
 page.on('console', m => { if (m.text().includes('404')) return; if (m.type() === 'error') errors++; console.log(m.text()) }); page.on('pageerror', e => { errors++; console.log('page error: ' + e.message) })
 // One client at a time, like a native game; the others wait their turn. Requests get numbers of our own, because every client
@@ -61,4 +65,4 @@ createServer(c => {
   const turn = () => { if (c.destroyed) return false; client = c; lines(); return true }
   c.on('close', () => { if (client !== c) return; client = null; while (queue.length && !queue.shift()()); })
   c.on('data', d => { awake(); buf += d; if (buf.length > 1 << 20) return c.destroy(); lines() })
-}).listen(process.env.BONES_LINK)
+}).listen(door(process.env.BONES_LINK))

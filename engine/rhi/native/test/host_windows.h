@@ -1,11 +1,13 @@
-// The little of Unix that host_test.c uses, on Windows. What has no counterpart there, `fork`, links between files without administrator rights and the socket of
-// an agent, keeps four cases from running: see CASES.
+// The little of Unix that host_test.c uses, on Windows. What has no counterpart there, `fork` and links between files without administrator rights,
+// keeps three cases from running, and functions that SDL3.dll does not hand out a fourth: see CASES.
 #pragma once
 #define _CRT_RAND_S
 #include <direct.h>
 #include <io.h>
 #include <process.h>
 #include <windows.h>
+#include <aclapi.h>
+#include <fcntl.h>
 #undef near
 #undef far
 typedef HANDLE pid_t_; // a process that was started, and is waited for

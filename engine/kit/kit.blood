@@ -1121,9 +1121,17 @@ pub fn Kit.controls(mut k: Kit) -> str {
 /// What the player presses for an action, for hints: `Press ${k.keys("jump")}`. It is the key, the gamepad's button if that was
 /// used last (`ui.pad_sign`: one letter that the interface draws), or under fingers the label on its button; empty when it has none because `KitDesc.touch_controls` is off.
 pub fn Kit.keys(mut k: Kit, name: str) -> str { if k.ui.touch && !k.desc.touch_controls { "" } else if k.shares > 1 { k.own_key(name) } else { k.ui.control(k.settings.bindings, name) } }
+/// Whether a path counts from no folder: it begins with a slash, or on Windows with a backslash, or with a drive and one of the two. `C:name` does count from a folder.
+/// `full_path` in engine/plat/native/platform.c has the same rule.
+fn full(path: str) -> bool {
+    let windows = std.os.target() is .Windows
+    let p = if windows { path.replace("\\", "/") } else { path.clone() }
+    let b: [u8] = p
+    p.starts_with("/") || windows && b.len() > 2 && b[1] == ':' && b[2] == '/'
+}
 /// Where a file of the game is, natively and in the browser.
 pub fn Kit.path(k: Kit, file: str) -> str needs { plat.Plat } {
-    if file.starts_with("/") || plat.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !k.desc.assets.starts_with("/")) { file.clone() } else { "${k.desc.assets}/$file" }
+    if full(file) || plat.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !full(k.desc.assets)) { file.clone() } else { "${k.desc.assets}/$file" }
 }
 /// Loads what the player chose last time. Call once, after the last `bind`.
 pub fn Kit.ready(mut k: Kit) needs { plat.Plat } {

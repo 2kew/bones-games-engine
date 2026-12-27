@@ -1,7 +1,7 @@
 // `bones font …`: cuts a font down to the letters a game needs, and shows what a font holds and allows. The work is done by games/font_tool.
 import { dirname, join } from 'node:path'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { ROOT, exec, inside, lock, Refusal } from './core.mjs'
+import { ROOT, bare, exec, inside, lock, Refusal } from './core.mjs'
 
 /// A file outside the workspace is refused with the place to copy it to: in the assets the whole font would ship too.
 const whole = f => { try { return inside(f, ROOT, 'font') } catch (e) { if (!(e instanceof Refusal)) throw e; throw new Refusal(`${f} is outside the workspace`, 'copy the font into build/ first, not into the assets of a game, or the whole font ships too') } }
@@ -40,7 +40,7 @@ export const FONT = {
       go.push(...face)
       if (a.do === 'cut') mkdirSync(dirname(go[2]), { recursive: true })
       const b = await exec('tools/blood', ['build', '--release', 'font_tool.main', '-o', 'build/font_tool'], { signal: ctx.signal }); if (b.code !== 0) throw new Refusal(`font_tool does not build: ${b.all.slice(0, 600)}`)
-      const r = await exec('build/font_tool', go, { signal: ctx.signal, timeout: 120000 }), text = r.all.trim().replaceAll(ROOT + '/', '')
+      const r = await exec('build/font_tool', go, { signal: ctx.signal, timeout: 120000 }), text = bare(r.all.trim())
       if (r.code !== 0) throw new Refusal(text || `font ${a.do} ended with ${r.code}`)
       if (a.do === 'cut') chmodSync(go[2], 0o644) // programs in Blood write for their own user only, but a web server may be another
       return { ok: true, text }

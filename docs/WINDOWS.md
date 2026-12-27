@@ -1,16 +1,16 @@
 # Bones on Windows
 
-Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new and was tried on one PC only:
+Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new, and in a window it was tried on one PC only:
 
 | Card | Processor | Driver | System |
 | --- | --- | --- | --- |
 | RTX 5080 | Ryzen 7 5800X | NVIDIA 617.42 and 621.47 | Windows 10 22H2, 64 GB |
 
-There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there; those that make pictures, sprites and models do, since 0.6.0.
+There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. The tools that play a game work there too, and those that make pictures, sprites and models, but for `record`, `players` and `bench`; live editing does not.
 
 ## What a player needs
 
-- Windows 10 from version 1903, or Windows 11 (not tried).
+- Windows 10 from version 1903, or Windows 11 (tried without a window only, see [below](#not-tried)).
 - A processor with AVX2: Intel from 2013, AMD from 2015.
 - A graphics driver with Vulkan. The newest one from NVIDIA, AMD or Intel brings it. Without Vulkan the game says so and ends.
 - Microsoft's Visual C++ runtime, which many games have installed already. If Windows says that `VCRUNTIME140.dll` is missing,
@@ -67,6 +67,7 @@ In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
 
 Frame 180 of that `starter.exe` is the same picture, bit for bit, as from the program built on Linux.
 There is no `flock` here, so `tools/blood` does not limit how many compilers run at once.
+Windows writes over no program that runs. `tools/bones` gives the running one another name first, so a game may run while it is built anew; a build started by hand, or by a script such as `tools/shot.sh`, ends with `errno 13` until that game is closed.
 
 Windows starts programs only, no scripts. For the linker of browser builds `tools/linker.sh` makes a small program that starts the script; for the tests `tools/windows.mjs` lets Node start
 scripts with the shell of Git. Both do nothing on other systems. A browser build has everything there, `game.threads.wasm` for several threads too.
@@ -88,19 +89,22 @@ The last column is of 25 December 2026, on the same PC, with the state just befo
 Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.6.0, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
 always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
 
+After 0.6.0 `tools/bones` learned to steer native games on Windows, through a named pipe ([engine/agent](../engine/agent/README.md#the-link)). With that `playtest` `mcp` `make` `library` `bare` `hot-art` `tiers` and, but for what needs the realm server, `world` passed; all were left out before. That was
+on 26 December 2026, on another PC (Windows 11, Ryzen 7 9800X3D, RTX 5080, NVIDIA 610.88, Blood 0.0.23), one after the other.
+
 Left out, and why:
 
 | Suites | Why Windows cannot run them |
 | --- | --- |
-| `bare` `hot-art` `library` `make` `mcp` `playtest` `record` `tiers` `world` | They steer a native game through a Unix socket. Games for Windows do not have that door, so `tools/bones` cannot play, watch or test them |
-| `realm` `zones`, and 14 tests of the package `realm` | The realm server does not run on Windows, see below |
+| `record` | `tools/record`, which `tools/players` and `tools/bench` use too, is written in Blood and speaks to its games itself, through a Unix socket. Blood has none on Windows (`unix_connect` gives `ENOSYS`) and no pipes in its place. The recorder also waits on that socket to find games that hang, so it needs a client for pipes, not only another name. There it says so and ends |
+| `realm` `zones`, 2 of the 4 tests of `world`, and 14 tests of the package `realm` | The realm server does not run on Windows, see below |
 | 2 tests of the package `ws` | When the other side resets a connection, Windows throws away what arrived and was not read yet; Unix still hands it out. A server on Windows (`tools/relay`) reads before it writes, so whoever hangs up is heard to the end. Whoever is reset is not always: of 300 members who broke off right behind their last word, about 220 were heard, and about 120 when words for them still lay unread on their side |
 | 1 test of `realm_data` | It opens the folder of the realm server |
 | 5 tests of `bench_run`, 1 of `record` | They start programs of others as on Unix and end them with its signals. `tools/bench` and `tools/record` do not run on Windows |
 | `net` | Its test is made of `fork` and signals. The suites `relay` and `rtc`, which use the same sockets, do run |
 
-Smaller pieces inside suites that do run: the C tests of the native host leave out 5 of 35 cases (`fork`, links between files, that same socket, functions that the SDL3 of Windows does not
-hand out), and the test of the plugin does not try a checkout of somebody else, for links to files need special rights there.
+Smaller pieces inside suites that do run: the C tests of the native host run 46 cases and leave out 4 (`fork`, links between files, functions that the SDL3 of Windows does not
+hand out), `bare` does not try `tools/dev.sh`, and the test of the plugin does not try a checkout of somebody else, for links to files need special rights there.
 
 ## What was tried
 
@@ -163,6 +167,7 @@ refuses a folder or a key that others on the machine can read, and Windows does 
 - What Windows says when the Visual C++ runtime is missing.
 - Gamepads, several screens, and what a loudspeaker sounds like: the sound output of the PC opened (WASAPI, 48000 Hz) and played silence at the right pace.
 - The default folder for saves.
-- Cards from AMD and Intel, laptops with two cards, and Windows 11.
+- Cards from AMD and Intel, and laptops with two cards.
+- A game in a window on Windows 11. What was tried there, on 26 December 2026: the tools, and games without a window.
 - Playing between two computers.
 - On Windows itself: `tools/pack.sh`, `tools/dev.sh` and live editing.

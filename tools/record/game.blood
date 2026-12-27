@@ -49,6 +49,7 @@ fn key(n: u64) -> str needs { std.sys.Random } fails { pilot.Gone } {
 
 /// Starts the program. It then loads for a while; `Game.ready` waits for that.
 pub fn Launch.start(l: Launch, name: str) -> Game needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { pilot.Gone } {
+    if std.os.target() is .Windows { fail pilot.Gone { why: "this works on Linux and macOS only: it speaks to its games through a socket that Windows does not have (docs/WINDOWS.md)" } }
     let folder = "${l.tmp}/bones-r${key(5)?}"
     let token = key(24)?
     let log = "${l.logs}/${name}.log"

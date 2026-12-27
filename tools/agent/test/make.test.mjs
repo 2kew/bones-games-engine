@@ -3,9 +3,10 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync, statSync, utimesSync } from 'node:fs'
-import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
 import { createInterface } from 'node:readline'
-import { ROOT, Session } from '../core.mjs'
+import { ROOT, WIN, Session } from '../core.mjs'
 import { build } from '../build.mjs'
 import { named, flickering, faulty } from '../preflight.mjs'
 import { usedBy } from '../library.mjs'
@@ -20,6 +21,8 @@ before(async () => {
   await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
 })
 after(() => { p.stdin.end(); rmSync(dir, { recursive: true, force: true }) })
+/// A link out of the project. Windows lets everybody make one only to a folder.
+const away = at => { rmSync(at, { recursive: true, force: true }); symlinkSync(WIN ? tmpdir() : '/etc/hostname', at, 'junction') }
 
 test('every creation loop is a tool with an action', async () => {
   const { tools } = (await ask('tools/list')).result
@@ -88,12 +91,12 @@ test('recipes share a body with use, and one value names the file', async () => 
   put('list.txt', 'one value=1\nthree value=3 field=#203040\n'); const v = await model(six[0], { do: 'view', variants: dir + 'list.txt', size: '64x64', save: dir + 'list.png' }); assert.ok(!v.bad, v.text); assert.match(v.text, /2 variants, 2 models built/)
   put('parts/crest.txt', 'shape crest\n  plate: bax 1\n'); put('plain.txt', 'use parts/crest.txt\nit: crest\n'); assert.match((await model(dir + 'plain.txt', { do: 'check' })).text, /\nparts\/crest\.txt line 2: there is no shape `bax`/)
   put('out.txt', 'use ../../../../secret.txt\na: box 1\n'); assert.match((await model(dir + 'out.txt', { do: 'check' })).text, /line 1: `use .*leads out of the project/)
-  put('leak.txt', 'use parts/link.txt\na: box 1\n'); const link = join(ROOT, dir, 'parts/link.txt'); if (!existsSync(link)) symlinkSync('/etc/hostname', link); assert.match((await model(dir + 'leak.txt', { do: 'check' })).text, /line 1: the file .*goes through the link .*link\.txt/)
+  put('leak.txt', `use parts/link.txt${WIN ? '/x.txt' : ''}\na: box 1\n`); away(join(ROOT, dir, 'parts/link.txt')); assert.match((await model(dir + 'leak.txt', { do: 'check' })).text, /line 1: the file .*goes through the link .*link\.txt/)
   put('keg.txt', 'use barrel\na: barrel\nb: barrel at=(1,0,0)\n'); const keg = await model(dir + 'keg.txt', { do: 'check' }); assert.ok(!keg.bad, keg.text)
 })
 test('a library recipe brings the files it uses into a game', () => {
   const home = join(dir, 'lib'), at = n => join(home, 'models', n); mkdirSync(at('parts'), { recursive: true }); for (const [n, t] of [['cart.txt', 'use parts/wheel\nuse keg # round\n'], ['parts/wheel.txt', 'use "../keg.txt"\nuse rim\n'], ['keg.txt', 'a: box 1\n'], ['rim.txt', 'a: box 1\n'], ['bad.txt', 'use ../../../x.txt\n'], ['ring.txt', 'use ring\n']]) writeFileSync(at(n), t)
-  assert.deepEqual(usedBy(at('cart.txt'), home).map(f => f.slice(at('').length + 1)), ['cart.txt', 'parts/wheel.txt', 'keg.txt', 'rim.txt']); assert.throws(() => usedBy(at('bad.txt'), home), /no such file/); assert.equal(usedBy(at('ring.txt'), home).length, 1)
+  assert.deepEqual(usedBy(at('cart.txt'), home).map(f => f.slice(at('').length + 1).replaceAll(sep, '/')), ['cart.txt', 'parts/wheel.txt', 'keg.txt', 'rim.txt']); assert.throws(() => usedBy(at('bad.txt'), home), /no such file/); assert.equal(usedBy(at('ring.txt'), home).length, 1)
 })
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)
@@ -119,8 +122,8 @@ test('a recipe prints pictures of the project, and only those', async () => {
   writeFileSync(join(dir, 'deck.txt'), 'red art=deck.json#red\nblue art=deck.json#blue   # a remark\n'); const d = await tool('model', { do: 'view', what, variants: 'build/make-test/deck.txt', view: 'above', size: '40x40', save: 'build/make-test/cards.png' }); assert.ok(!d.bad, d.text); assert.match(d.text, /2 variants, 2 models/)
   const cards = decode(readFileSync(join(dir, 'cards.png'))), of = JSON.parse(readFileSync(join(dir, 'cards.json'), 'utf8')).frames, middle = n => { const f = (Array.isArray(of) ? of.find(q => q.filename === n) : of[n]).frame, i = ((f.y + (f.h >> 1)) * cards.w + f.x + (f.w >> 1)) * 4; return cards.px[i] > cards.px[i + 2] ? 'red' : 'blue' }; assert.deepEqual(['red', 'blue'].map(middle), ['red', 'blue'])
   writeFileSync(join(dir, 'deck.txt'), 'red art=deck.json#red\npink art=deck.json#pink\n'); assert.match((await tool('model', { do: 'export', what, variants: 'build/make-test/deck.txt', save: 'build/make-test/deck' })).text, /line 2, variant pink: .*no picture `pink`/)
-  rmSync(join(dir, 'link.png'), { force: true }); symlinkSync('/etc/hostname', join(dir, 'link.png'))
-  for (const [art, why] of [['../../../far.png', /line 3: .*outside the project/], ['link.png', /line 3: .*link/], ['none.png', /line 3: there is no file/]]) { const r = await tool('model', { do: 'check', what: recipe('bad.txt', `print=${art} face=top`) }); assert.ok(r.bad, art); assert.match(r.text, why) }
+  away(join(dir, 'link.png'))
+  for (const [art, why] of [['../../../far.png', /line 3: .*outside the project/], [WIN ? 'link.png/x.png' : 'link.png', /line 3: .*link/], ['none.png', /line 3: there is no file/]]) { const r = await tool('model', { do: 'check', what: recipe('bad.txt', `print=${art} face=top`) }); assert.ok(r.bad, art); assert.match(r.text, why) }
 })
 test('an exported model keeps what the recipe calls its parts, and says so', async () => {
   writeFileSync(join(dir, 'shed.txt'), 'model shed\nmaterial trim brass\nhouse: box (1, 1, 1) at=(0, 0.5, 0) mat=oak\ngroup door at=(-0.4, 0.5, -0.52)\n  leaf: box (0.5, 0.9, 0.04) at=(0.25, 0, 0) mat=oak\n  knob: ball 0.03 at=(0.45, 0, -0.04) mat=trim\n')

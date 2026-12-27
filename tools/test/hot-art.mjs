@@ -21,7 +21,7 @@ try {
     execFileSync(brush, [assets]); writeFileSync(tmx, map); ms = await settle(() => n() > was + 1); check(ms >= 0, 'whole again'); await look('5-again')
   })
   check(!/\[bones gpu\]|trap/.test(log()), 'no GPU error and no trap')
-} catch (e) { check(false, e.message) } finally { discard(g) }
+} catch (e) { check(false, e.message) } finally { await discard(g) }
 console.log(said.join('\n')); process.exit(bad.length ? 1 : 0)
 
 /// How much of the picture has the red and the green of the scarf, around the courier.

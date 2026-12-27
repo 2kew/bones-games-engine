@@ -8,6 +8,11 @@ test "baked lighting stays in the game assets" {
     }
 }
 
+test "a full path begins with a slash, and on Windows with a backslash or a drive too" {
+    assert full("/home/me/a.scene") && !full("rooms/a.scene") && !full("") && !full("a")
+    for path in ["C:/me/a.scene", "C:\\me\\a.scene", "\\me\\a.scene", "\\\\server\\share\\a.scene"] { assert full(path) == (std.os.target() is .Windows) }
+    for path in ["C:a.scene", "C:rooms/a.scene", "C:", "rooms\\a.scene"] { assert !full(path) }
+}
 test "a matrix comes apart into place, turn and size" {
     for a in [0.3f32, 1.9f32, 3.0f32, -2.4f32] {
         let q = math.Quat.from_euler(.Yxz, a, a * 0.4, a * 1.7)

@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, basename, dirname, relative } from 'node:path'
-import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
+import { ROOT, Refusal, bare, exec, inside, output, rel, game } from './core.mjs'
 import { build } from './build.mjs'
 import { program, saving } from './make.mjs'
 import { load, save, sheet, encode } from './png.mjs'
@@ -103,7 +103,7 @@ async function reindex(ctx, only) {
 }
 /// Model files in and out, by the program behind tools/assets.sh. Runs in the workspace, where its cache is.
 async function shelf(ctx, args, to) {
-  const r = await exec(await build(ctx, 'assets_tool', false), args, ctx); return { ok: r.code === 0, text: [r.all.trim().replaceAll(ROOT + '/', '').slice(0, 16000), r.code === 0 && to && `saved ${rel(to)}`].filter(Boolean).join('\n') }
+  const r = await exec(await build(ctx, 'assets_tool', false), args, ctx); return { ok: r.code === 0, text: [bare(r.all.trim()).slice(0, 16000), r.code === 0 && to && `saved ${rel(to)}`].filter(Boolean).join('\n') }
 }
 const there = (p, what) => { const f = inside(p, ROOT, what); if (!existsSync(f)) throw new Refusal(`there is no ${what} ${p}`, 'check the path; it counts from the workspace'); return f }
 

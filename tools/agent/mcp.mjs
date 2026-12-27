@@ -37,18 +37,17 @@ export function messages(input, receive, fail) {
 
 /// Serves until the input ends. Every server is its own session, so assistants do not disturb each other.
 export async function serve(input, output) {
-  const session = new Session(process.env.BONES_SESSION || `mcp-${process.pid}`), running = new Map(); let ready = false
+  const session = new Session(process.env.BONES_SESSION || `mcp-${process.pid}`), running = new Map(); let ready = false, ending
   // Folders and games of servers that are gone.
-  try {
-    for (const d of readdirSync(join(ROOT, 'build/agent'))) {
-      const m = /^mcp-(\d+)$/.exec(d)
-      if (!m || alive(+m[1])) continue
-      const s = new Session(d), records = join(s.dir, 'run')
-      if (realpathSync(s.dir) !== s.dir) continue
-      for (const r of Runs.list(s)) Runs.stop(s, r)
-      if (existsSync(records) && readdirSync(records).length) continue
-      rm(s.dir, { recursive: true, force: true }).catch(() => {})
-    }
+  let dirs = []; try { dirs = readdirSync(join(ROOT, 'build/agent')) } catch {}
+  for (const d of dirs) try {
+    const m = /^mcp-(\d+)$/.exec(d)
+    if (!m || alive(+m[1])) continue
+    const s = new Session(d), records = join(s.dir, 'run')
+    if (realpathSync(s.dir) !== s.dir) continue
+    for (const r of Runs.list(s)) await Runs.stop(s, r)
+    if (existsSync(records) && readdirSync(records).length) continue
+    rm(s.dir, { recursive: true, force: true }).catch(() => {})
   } catch {}
   const send = m => output.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'), fail = (id, code, message) => send({ id, error: { code, message } })
   async function call(id, p) {
@@ -74,6 +73,7 @@ export async function serve(input, output) {
     if (!ready) return fail(id, -32002, 'send initialize first')
     if (method === 'tools/list') return send({ id, result: { tools } })
     if (method === 'tools/call') {
+      if (ending) return fail(id, -32000, 'the server is closing')
       if (running.has(id)) return fail(id, -32600, 'this id is already in use')
       if (running.size >= MAX_CALLS) return fail(id, -32000, `at most ${MAX_CALLS} calls can run together`)
       return call(id, params)
@@ -82,7 +82,8 @@ export async function serve(input, output) {
   }
   return new Promise(done => {
     messages(input, handle, fail)
-    const end = () => { for (const s of running.values()) s.abort(); for (const r of Runs.list(session)) Runs.stop(session, r); done(0) }
+    // Wait also for a start that was still stopping the previous game.
+    const end = () => ending ??= (async () => { for (const s of running.values()) s.abort(); try { await OPS.stop.run({ session }, {}); done(0) } catch (e) { console.error(e.message); done(1) } })()
     input.on('end', end); output.on('error', end); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(s, end)
   })
 }

@@ -17,7 +17,8 @@ a.zone_start("ai")     a.zone_end()            a.gpu_zone(4, "water")    a.count
 
 ## The link
 Native: a Unix socket, mode 0600 in a 0700 folder, from `BONES_LINK`; the first line must be the 48-digit `BONES_LINK_TOKEN` of this run, compared in constant time; one client at a time, the next is served when it leaves.
-Web: `tools/agent/web-host.mjs` holds the page and offers the same socket; the page itself opens no port. No variables, no link: nothing listens.
+On Windows a named pipe, which only the same user can open: `\\.\pipe\` and the last two names of `BONES_LINK` with a `-` between, so `…\bones-AbC123\s` gives `\\.\pipe\bones-AbC123-s`. `door` in `tools/agent/core.mjs` has the same rule. Nothing of the path before them is in it, because every account of the PC can list the names of pipes.
+Web: `tools/agent/web-host.mjs` holds the page and offers the same socket or pipe; the page itself opens no port. On Windows, which has no signals, that host ends when there is a file `$BONES_LINK.quit`. No variables, no link: nothing listens.
 Within one program: `agent.Inside` is a game that another part of the same program plays, with senses and promises, in a browser too: `inside.blood` says how, `games/show_players` plays five of them in a page. Games that do not use it do not hold it.
 Requests are lines, `ID VERB arguments`; replies are one JSON line each, in order, so they can be sent without waiting.
 Verbs: `state`, `step N none|last|all [kind:code:x:y …]`, `input`, `pause`, `resume`, `speed`, `set VALUE NAME`, `call NAME`, `camera`, `shot FILE`, `profile start|stop`, `quit`.
@@ -113,7 +114,7 @@ In browsers there are no senses, no promises and no `busy`, and the build holds 
 It learns what each key does (moves, turns, jumps, in the frame of the player or of the world), walks to markers with A* over a grid it fills by bumping into things, jumps what it can, and tries every
 other key on arrival. A goal that takes many blows says what is left of it with `probe("NAME distance", x)`; the tester goes on as long as that falls. If that fails it searches with random moves, keeping the best (hill climbing over replays). Random input runs beside it. Proofs are replays: a control is dead, and a game locked,
 only if two runs that differ in that input end in the same state everywhere tried. Frames are timed, here and in `bones profile`, in a process that compiles all shaders at its start, as for a player; the others compile what they first use (`BONES_LAZY`), which would stop the picture in the middle of play. Slow frames count only when slow in four replays, and are only told, not judged,
-while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
+while other programs use the GPU (asked of macOS, and of `nvidia-smi` elsewhere); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
 The random search for one goal ends after a minute.
 
 What still gathers speed after a second and turns by keys it drives (a wheel that turns nothing from a standing start it tries again after two seconds under way): it holds the key that goes, taps the wheel by how far the marker lies aside, and lifts its foot when the bend towards the marker needs more
@@ -137,7 +138,7 @@ the direction of the view, and `Agent.loading` says that files are still on thei
 - Steering is with keys and, where the mouse turns the view, the mouse; it sees no obstacles in the air, so the marker must lead over hills; no menus beyond one key that starts the game. The pad is checked button by button, not used to play. A game may help with an autopilot, see `CALM` in the guide.
 - The browser is not explored on its own: `--web` repeats there what was played natively. Its real keyboard is pressed; pad and mouse are fed in behind the browser's own events.
 - Copies hold the whole game: about 15 MB each for a game on engine/kit, at most ten per process.
-- Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU (macOS, NVIDIA on Linux) or all cores. Browsers round clocks to 0.1 ms and report no memory.
-- `bones` stops its games when it is interrupted; if it is killed outright, a filmed game runs to its last frame and a linked one up to 15 minutes. `mcp` games end with the next server.
+- Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU (macOS, NVIDIA on Linux and Windows) or, but not on Windows, all cores. Browsers round clocks to 0.1 ms and report no memory.
+- `bones` stops its games when it is interrupted. If it is killed outright, a filmed game runs to its last frame and a linked one up to 15 minutes. On Windows both end with the command. On all systems a game kept by `run` stays open, but a paused one, or one in a browser, ends after 15 minutes without a request. If an `mcp` server is killed, the next server stops the games it kept.
 - macOS sometimes holds a game up for 30 to 40 s while it compiles shaders, so tools wait 90 s for one to open its link.
-- The link needs Unix sockets: macOS and Linux, not Windows.
+- The pipe of a web game has the rights that Node gives it on Windows: other accounts of the PC cannot write to it, but they can open it for reading. They hear nothing, for only who has sent the token gets an answer.

@@ -1,6 +1,6 @@
 // `bones COMMAND …`: turns words into arguments of an operation and prints the answer. Exit codes: 0 fine, 1 no or a finding, 2 wrong usage.
 import { OPS, checked } from './ops.mjs'
-import { ROOT, VERSION, Session, Refusal, rel } from './core.mjs'
+import { ROOT, VERSION, Session, Refusal, rel, unixOnly } from './core.mjs'
 import { USAGE as SHARE } from './share.mjs'
 
 const usage = (k, o) => `bones ${k}${Object.entries(o.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos).map(([n, s]) => s.required ? ` ${n.toUpperCase()}` : ` [${n.toUpperCase()}]`).join('')}${Object.entries(o.args).filter(([, s]) => s.pos === undefined).map(([n, s]) => ` [--${n}${s.type === 'boolean' ? '' : s.type === 'object' ? ' KEY=VALUE' : ' …'}]`).join('')}`
@@ -35,7 +35,9 @@ export async function main(words) {
   // Recording episodes, testing with players and playing tasks are programs of their own, written in Blood: tools/record, tools/players, tools/bench and tools/bench_models.
   const own = { record: 'record.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'bench_models.main' }
   if (name === 'bench' && rest[0] === 'models') return main(['bench_models', ...rest.slice(1)])
-  if (Object.hasOwn(own, name)) { const { spawn, spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', own[name], '-o', `build/${name}`, '--release'], { cwd: ROOT, encoding: 'utf8' })
+  if (Object.hasOwn(own, name)) {
+    if (name !== 'bench_models' && !rest.includes('--help') && !(name === 'record' && rest.includes('--check'))) try { unixOnly(name) } catch (e) { console.error(e.message); return 1 }
+    const { spawn, spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', own[name], '-o', `build/${name}`, '--release'], { cwd: ROOT, encoding: 'utf8' })
     if (b.status !== 0) { console.error((b.stdout ?? '') + (b.stderr ?? b.error)); return 1 }
     // Ctrl-C reaches the program by itself; other signals are passed on, or it would go on alone.
     const p = spawn(`build/${name}`, rest, { cwd: ROOT, stdio: 'inherit' }); process.on('SIGINT', () => {}); for (const s of ['SIGTERM', 'SIGHUP']) process.on(s, () => p.kill(s))

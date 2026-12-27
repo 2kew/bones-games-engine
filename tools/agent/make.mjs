@@ -117,7 +117,7 @@ const History = {
 }
 
 /// A scene file as folder and name, the way `scene_view` takes them.
-const staged = f => ({ SCENES: dirname(f), SCENE: basename(f, '.scene') })
+const staged = f => ({ SCENES: slashed(dirname(f)), SCENE: basename(f, '.scene') })
 const sceneOf = w => { const f = w && !/[/\\]/.test(w) && !w.endsWith('.scene') ? firstScene(w) : inside(w ?? '', ROOT, 'scene'); if (!f || !existsSync(f)) throw new Refusal(`there is no scene ${w}`, 'give a .scene file, or a game that has one in its assets'); if (!f.endsWith('.scene')) throw new Refusal(`${w} is not a .scene file`); return f }
 export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); return existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => f.endsWith('.scene')).map(f => join(d, f)).sort() : [] }
 const firstScene = g => scenesOf(game(g))[0]

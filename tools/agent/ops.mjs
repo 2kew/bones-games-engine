@@ -2,7 +2,7 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
+import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep, unixOnly } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
 import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
@@ -111,6 +111,9 @@ async function profileWeb(ctx, a) {
   return { ok: !m.gpuErrors && !m.errors.length && (!r.bad || !!a.save), text: `${browser.report(d, a.game)}\n${r.text}${a.save ? `\nbaseline saved: ${rel(base)}` : ''}${[load, crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
 }
 
+// The lock orders starts across programs. Stop and the end of an MCP server wait for this program's starts, not for builds or answers on the link.
+const opening = new Set()
+
 export const OPS = {
   list: { about: 'Games and engine packages with one line each.', args: {}, run: () => ({ text: 'games\n' + games().map(g => `  ${g}: ${summary('games/' + g)}${hasAgent(g) ? ' [observable]' : ''}`).join('\n') + '\npackages\n' + packages().filter(p => p.startsWith('engine/')).map(p => `  ${p}: ${summary(p)}`).join('\n') + '\norgans, modules that extend the engine\n' + packages().filter(p => p.startsWith('organs/')).map(p => `  ${p}: ${summary(p)}`).join('\n') }) },
   api: apiOp,
@@ -167,23 +170,36 @@ export const OPS = {
       game(a.game); if (a.draw === false && (a.window || a.web)) throw new Refusal('a window and a browser always draw', 'leave out --draw=false, or --window and --web'); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
       const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
       if (a.crowd !== undefined && !world) throw new Refusal(`${a.game} has no server of its own to send a crowd to`, 'make a shared world with: bones new NAME --kind world'); if (a.crowd !== undefined) range(a.crowd, 1, 500, 'crowd')
-      const old = shared ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = '', fresh
-      if (world) {
-        const exe = await blood.build(ctx, a.game, false), s = await serverOf(ctx, a.game, exe); Object.assign(env, s.env); fresh = s.fresh; served = `the server ${s.fresh ? 'has started' : 'is running'}: REALM_URL=${s.env.REALM_URL} REALM_KEY=${s.env.REALM_KEY}\n`
-        if (a.crowd !== undefined) { crowd(ctx, a.game, exe, s.env, Math.round(a.crowd)); return { text: `${served}${Math.round(a.crowd)} simulated players are on their way\nnext: bones run ${a.game} --window, bones stop ${a.game}` } }
-      }
-      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window && !shared, lazy: !a.window, blind: a.draw === false }); Runs.keep(ctx.session, p.r)
+      const exe = world && (t.exe ?? await blood.build(ctx, a.game, false)), timer = setInterval(() => teller(ctx)(`${a.game}: waiting for another start to finish`), 10000)
+      let p, fresh, served = '', replaced = false
+      const done = lock(`${ctx.session.name}-${a.game}-start`, async () => {
+        clearInterval(timer)
+        if (!shared) for (const r of Runs.list(ctx.session)) if (r.game === a.game) { await Runs.stop(ctx.session, r); replaced = true }
+        if (world) {
+          const s = await serverOf(ctx, a.game, exe); Object.assign(env, s.env); fresh = s.server; served = `the server ${s.fresh ? 'has started' : 'is running'}: REALM_URL=${s.env.REALM_URL} REALM_KEY=${s.env.REALM_KEY}\n`
+          if (ctx.signal?.aborted) throw new Refusal('cancelled')
+          if (a.crowd !== undefined) { crowd(ctx, a.game, exe, s.env, Math.round(a.crowd)); return { text: `${served}${Math.round(a.crowd)} simulated players are on their way\nnext: bones run ${a.game} --window, bones stop ${a.game}` } }
+        }
+        if (ctx.signal?.aborted) throw new Refusal('cancelled')
+        p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window && !shared, lazy: !a.window, blind: a.draw === false, stays: true }); Runs.keep(ctx.session, p.r)
+      }, { signal: ctx.signal })
+      const here = { dir: ctx.session.dir, game: a.game, done }; opening.add(here)
+      try { const result = await done; if (result) return result } finally { clearInterval(timer); opening.delete(here) }
       try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) {
-        Runs.stop(ctx.session, p.r)
+        await Runs.stop(ctx.session, p.r)
         // The server that was started for this player goes with them; one that ran before stays.
-        if (fresh) { const parts = Runs.parts(ctx.session, a.game, 'server'); for (const r of parts) Runs.stop(ctx.session, r); e.message += '\nthe server that was started for it has been stopped too' }
+        if (fresh) { await Runs.stop(ctx.session, fresh); e.message += '\nthe server that was started for it has been stopped too' }
         throw e
       }
-      return { text: `${served}${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : `${a.web ? ', web' : ', headless'}${shared ? '' : ', paused at tick 0'}${a.draw === false ? ', drawing nothing' : ''}`}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s"${a.draw === false ? '' : ', bones look'}, bones state, bones stop` }
+      return { text: `${served}${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : `${a.web ? ', web' : ', headless'}${shared ? '' : ', paused at tick 0'}${a.draw === false ? ', drawing nothing' : ''}`}${replaced ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s"${a.draw === false ? '' : ', bones look'}, bones state, bones stop` }
     }
   },
   status: { about: 'Games running in this session.', args: {}, run: ctx => { const l = Runs.list(ctx.session); return { text: l.length ? l.map(r => `${r.id}: process ${r.pid}, ${r.part ?? (r.web ? 'web' : r.window ? 'window' : 'headless')}, ${Math.round((Date.now() - r.started) / 1000)} s${Object.keys(r.env).length ? ', ' + Object.entries(r.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}, log ${rel(r.log)}`).join('\n') : `nothing is running in session "${ctx.session.name}"` } } },
-  stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: async (ctx, a) => { const l = Runs.list(ctx.session).filter(r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); for (const r of l) Runs.stop(ctx.session, r); for (const t0 = Date.now(); l.some(r => r.part && alive(r.pid)) && Date.now() - t0 < 10000;) await sleep(20); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
+  stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: async (ctx, a) => {
+    const meant = r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game, pending = [...opening].filter(x => x.dir === ctx.session.dir && meant(x))
+    if (pending.length) await Promise.allSettled(pending.map(x => x.done))
+    const l = Runs.list(ctx.session).filter(meant); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); for (const x of await Promise.allSettled(l.map(r => Runs.stop(ctx.session, r)))) if (x.status === 'rejected') throw x.reason
+    for (const t0 = Date.now(); l.some(r => r.part && alive(r.pid)) && Date.now() - t0 < 10000;) await sleep(20); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
   play: {
     about: 'Plays input. On the running game when there is one, else on a fresh one that is closed afterwards. Returns the state after it and a picture.',
     args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: { ...SCRIPT, about: `${SCRIPT.about}. ${PAD_NUMBERS}` }, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
@@ -233,7 +249,7 @@ export const OPS = {
       branches: { type: 'number', about: 'continuations of each moment, with other actions' }, seed: { type: 'number', about: 'another number gives another data set' }, jobs: { type: 'number', about: 'games at once' }, out: { type: 'string', about: 'folder to write, default data/GAME; the same command goes on where a stopped one ended' }
     },
     run: async (ctx, a) => {
-      if ([a.game, a.check, a.again].filter(x => x !== undefined).length !== 1) throw new Refusal('record needs one of game, check and again'); if (a.game !== undefined) game(a.game)
+      if ([a.game, a.check, a.again].filter(x => x !== undefined).length !== 1) throw new Refusal('record needs one of game, check and again'); if (a.game !== undefined) game(a.game); if (a.check === undefined) unixOnly('record')
       const words = a.game !== undefined ? [a.game] : a.check !== undefined ? ['--check', inside(a.check, ROOT, 'check')] : ['--again', inside(a.again, ROOT, 'again')]
       for (const k of ['hours', 'episodes', 'length', 'size', 'layers', 'fps', 'players', 'branches', 'seed', 'jobs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); if (a.out !== undefined) words.push('--out', inside(a.out, ROOT, 'out'))
       const b = await exec('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the recorder does not build\n${b.all.slice(-2000)}`)
@@ -248,7 +264,7 @@ export const OPS = {
       replay: { type: 'string', about: 'file of a finding, to see it again' }, out: { type: 'string', about: 'folder to write, default data/players/GAME' }
     },
     run: async (ctx, a) => {
-      game(a.game); if (a.verbs !== undefined && a.replay !== undefined) throw new Refusal('give verbs or replay, not both')
+      game(a.game); if (a.verbs !== undefined && a.replay !== undefined) throw new Refusal('give verbs or replay, not both'); unixOnly('players')
       const words = [a.game]; for (const k of ['team', 'level', 'minutes', 'round', 'seed', 'variant', 'verbs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); for (const k of ['replay', 'out']) if (a[k] !== undefined) words.push('--' + k, inside(a[k], ROOT, k))
       const b = await exec('tools/blood', ['build', 'players.main', '-o', 'build/players', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the players do not build\n${b.all.slice(-2000)}`)
       const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }

@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync, renameSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
-import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
+import { ROOT, WIN, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
 import { writeEmpty } from './empty.mjs'
@@ -87,7 +87,7 @@ export async function build(ctx, g, web) {
   game(g); const t0 = Date.now(); let begun = false
   const tell = () => { if (!ctx.signal?.aborted) ctx.progress?.(`building ${g}${web ? ' for the browser' : ''}${Date.now() - t0 < 1000 ? '' : `: ${Math.round((Date.now() - t0) / 1000)} s${begun ? '' : ', waiting for another build to end'}`}`) }, timer = setInterval(tell, 10000)
   try { return await lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
-    const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
+    const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g), was = existsSync(mark) ? readFileSync(mark, 'utf8').split('\n') : [], exe = ctx.session.path('bin', WIN ? g + '.exe' : g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
     const there = existsSync(web ? join(dir, 'game.wasm') : exe), done = () => web ? dir : home(ctx, g, exe)
     if (there && was[0] === now) return done()
     const held = stamp(g, true), keep = () => { writeFileSync(mark, `${now}\n${held}`); return done() }

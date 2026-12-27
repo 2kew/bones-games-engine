@@ -1,4 +1,5 @@
 // Shared ground: the workspace, refusals, sessions, locks, child processes.
+import '../windows.mjs'
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, lstatSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
@@ -8,6 +9,7 @@ import { loadavg, availableParallelism } from 'node:os'
 export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
 /** The version of the engine this copy holds. */
 export const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
+export const WIN = process.platform === 'win32'
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 /// An answer that is "no": what is wrong and what to do about it. Never a stack trace.
@@ -99,27 +101,59 @@ export function gpuBusy() {
   try { const n = process.platform === 'darwin' ? Number(/"Device Utilization %"=(\d+)/.exec(ask('ioreg', ['-r', '-d1', '-c', 'IOAccelerator']))?.[1]) : Math.max(...ask('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits']).trim().split('\n').map(Number)); return n > 40 ? `other programs already use ${n}% of the GPU: GPU times are too high and were not compared` : '' } catch { return '' }
 }
 export const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
-export function killGroup(pid, sig = 'SIGTERM') { try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} } }
+/// Where a run listens: at its socket, on Windows at a pipe with the last two names of that path. engine/plat/native/link.c has the same rule, and says why.
+export const door = sock => WIN ? '\\\\.\\pipe\\' + sock.split(/[\\/]/).filter(Boolean).slice(-2).join('-') : sock
+export const powershell = script => execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+/// Windows has no groups. There this ends a program and all it started: whoever names one of them as parent and is not older, for the numbers of processes are used again. The program
+/// itself was started at `since` and has ended at `until`, if it has: from then on its number may be another's. Gives the numbers of those that do not end.
+/// When a process in the middle has gone, its children may be missed. For shells of Git, `ps` still finds the whole group as long as its leader is there.
+function tree(pid, since, until) {
+  let from = until ? [] : [pid]; if (!until) try { const all = execFileSync('ps', [], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').map(l => l.replace(/^\s*[SIO]?\s+/, '').split(/\s+/).slice(0, 4).map(Number)), first = all.find(p => p[3] === pid && p[0] === p[2]); if (first) from = all.filter(p => p[2] === first[2]).map(p => p[3]) } catch {}
+  const at = ms => `[DateTimeOffset]::FromUnixTimeMilliseconds(${ms}).LocalDateTime` // the clock of processes may be a tick of 16 ms behind that of Node
+  return powershell(`$all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ? { $_.CreationDate -ge ${at(since - 50)} })
+$end = @($all | ? { @(${from.join(',')}) -contains $_.ProcessId -or ($_.ParentProcessId -eq ${pid} -and $_.CreationDate -le ${at(until || Date.now())}) })
+for ($i = 0; $i -lt $end.Count; $i++) { $p = $end[$i]; $end += @($all | ? { $_.ParentProcessId -eq $p.ProcessId -and $_.CreationDate -ge $p.CreationDate -and $end.ProcessId -notcontains $_.ProcessId }) }
+$run = @($end | % { $e = $_; $p = try { [Diagnostics.Process]::GetProcessById($e.ProcessId) } catch {}; $t = try { $p.StartTime } catch { $e.CreationDate }; if ($p -and [Math]::Abs(($t - $e.CreationDate).TotalSeconds) -lt 1) { $p } })
+$run | % { try { $_.Kill() } catch {} }
+$run | ? { try { !$_.WaitForExit(2000) } catch { $true } } | % { $_.Id }`).split(/\s+/).filter(Boolean)
+}
+/// The programs in Blood that play games themselves (tools/record, tools/players, tools/bench) have no way to a game on Windows. Said before anything is built.
+export function unixOnly(name) { if (WIN) throw new Refusal(`${name} works on Linux and macOS only: it speaks to its games through a socket that Windows does not have (docs/WINDOWS.md)`, 'bones playtest GAME plays a game on Windows too') }
+/// On Windows `since` has to say when the program was started, and `until` when it ended, if it did. What goes wrong there is thrown.
+export function killGroup(pid, sig = 'SIGTERM', since, until) {
+  if (WIN) { let left; try { left = tree(pid, since, until) } catch (e) { throw new Error(`what it started could not be looked for (${e.message.split('\n')[0]})`) } if (left.length) throw new Error(`process ${left.join(', ')} does not end`); return }
+  try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} }
+}
 
 /// Runs a program without a shell. Resolves with its exit code and at most `limit` characters of output (the end is kept).
+/// Output ends when nobody holds it any more. After a timeout or a cancellation that is right after the end of all of them; on Windows, where one may be missed, it is waited for three seconds.
 export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, signal, cwd = ROOT } = {}) {
   return new Promise((ok, no) => {
     if (signal?.aborted) return no(new Refusal('cancelled'))
-    const p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); let out = '', err = '', late = false
-    const stop = why => { late = why; killGroup(p.pid, 'SIGKILL') }, timer = setTimeout(() => stop(`${cmd.split('/').pop()} took longer than ${timeout / 1000} s and was stopped`), timeout), cancel = () => stop('cancelled')
+    const t0 = Date.now(), p = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); let out = '', err = '', late = false, ended = 0, left = '', bound
+    const stop = (why, sure = '') => {
+      if (WIN && late) return; late = () => new Refusal(why + (left ? `, but ${left}` : sure)); if (!WIN) return killGroup(p.pid, 'SIGKILL')
+      try { killGroup(p.pid, 'SIGKILL', t0, ended) } catch (e) { left = e.message; p.kill('SIGKILL') }
+      bound = setTimeout(() => { clearTimeout(timer); left ||= 'something that it started may still run'; for (const s of [p.stdout, p.stderr]) s.destroy(); p.unref(); signal?.removeEventListener('abort', cancel); no(late()) }, 3000)
+    }
+    const timer = setTimeout(() => stop(`${cmd.split('/').pop()} took longer than ${timeout / 1000} s`, ' and was stopped'), timeout), cancel = () => stop('cancelled')
     signal?.addEventListener('abort', cancel, { once: true })
     p.stdout.setEncoding('utf8').on('data', d => { out = (out + d).slice(-limit) }); p.stderr.setEncoding('utf8').on('data', d => { err = (err + d).slice(-limit) })
-    p.on('error', e => { clearTimeout(timer); no(new Refusal(`cannot run ${cmd}: ${e.message}`)) })
-    p.on('close', (code, sig) => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); late ? no(new Refusal(late)) : ok({ code: code ?? 128, sig, out, err, all: out + err }) })
+    p.on('exit', () => { ended = Date.now() }); p.on('error', e => { clearTimeout(timer); no(new Refusal(`cannot run ${cmd}: ${e.message}`)) })
+    p.on('close', (code, sig) => { clearTimeout(timer); clearTimeout(bound); signal?.removeEventListener('abort', cancel); late ? no(late()) : ok({ code: code ?? 128, sig, out, err, all: out + err }) })
   })
 }
 
 /// Holds build/agent/locks/NAME while `f` runs. Waits for another live holder, until `signal` cancels; takes over from a dead one.
 export async function lock(name, f, { wait = 600000, signal } = {}) {
   const file = join(ROOT, 'build/agent/locks', name.replace(/[^A-Za-z0-9_.-]/g, '_')); mkdirSync(dirname(file), { recursive: true })
+  let denied = 0
   for (const t0 = Date.now(); ;) {
     if (signal?.aborted) throw new Refusal('cancelled')
-    try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (e.code !== 'EEXIST') throw e }
+    try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) {
+      // Windows denies a file for the moment in which another program deletes it.
+      if (e.code === 'EEXIST') denied = 0; else if (!WIN || e.code !== 'EPERM' || Date.now() - (denied ||= Date.now()) > 2000) throw e
+    }
     let pid = 0, age = 0; try { pid = +readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs } catch {}
     // An empty file is a holder that has not written its number yet, unless it is old.
     if (pid ? !alive(pid) : age > 2000) {

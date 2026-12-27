@@ -22,7 +22,7 @@ async function play(game, exe, tier) {
       const { gpuErrors } = await l.ask('state'); if (gpuErrors) wrong.push(`${game} on ${['low', '', 'high', 'ultra'][tier]}: ${gpuErrors} errors of the graphics card, its log names them`)
       return seen
     })
-  } finally { discard(s.r) }
+  } finally { await discard(s.r) }
 }
 for (const g of games) {
   const exe = process.env.NO_BUILD ? `build/${g}` : await build(ctx, g, false), runs = await Promise.all([0, 2, 3].map(t => play(g, exe, t))), at = runs[0].findIndex((p, i) => runs.some(r => r[i] !== p))

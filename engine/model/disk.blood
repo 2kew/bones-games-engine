@@ -11,12 +11,17 @@ const MOST_FILE: u64 = 64 << 20
 /// anything behind a link in it. When `root` is empty or the recipe lies elsewhere, that is the folder above the recipe which holds
 /// `workspace.blood`, or else its own. What cannot be read is told when the recipe is built, with the line that names it.
 pub fn read_recipe(path: str, root: str, words: Words, settings: [str]) -> (str, Vec<File>) needs { std.sys.Fs } {
-    let file = std.sys.Fs.resolve(path) ?? path.clone()
-    let top = if root.is_empty() { "" } else { slashed(std.sys.Fs.resolve(root) ?? root.clone()) }
+    let file = real(path)
+    let top = if root.is_empty() { "" } else { slashed(real(root)) }
     if top.is_empty() || !file.starts_with(top) { top = slashed(workspace(file)) }
     let name = file[top.len()..file.len()].clone()
     let files = collect(name, words, settings) { f => read_inside(top, f) }
     (name, files)
+}
+/// Where a path leads, with every link followed. Names in recipes have slashes, on Windows too.
+fn real(path: str) -> str needs { std.sys.Fs } {
+    let p = std.sys.Fs.resolve(path) ?? path.clone()
+    if std.os.target() is .Windows { p.replace("\\", "/") } else { p }
 }
 fn slashed(folder: str) -> str { if folder.is_empty() || folder.ends_with("/") { folder.clone() } else { "$folder/" } }
 /// The folder above a file that holds `workspace.blood`, or else that of the file.

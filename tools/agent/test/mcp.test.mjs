@@ -3,9 +3,9 @@ import { test, before, after, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { connect } from 'node:net'
-import { statSync, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { statSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Session, alive, sleep, exec, lock } from '../core.mjs'
+import { ROOT, WIN, Session, alive, sleep, exec, lock, powershell, door } from '../core.mjs'
 import { start, Link, Runs, discard, forget } from '../link.mjs'
 import { build } from '../build.mjs'
 import { decode } from '../png.mjs'
@@ -22,8 +22,8 @@ class Client {
 // The game is built before the clock of any test runs: sessions take turns with the compiler, and the first build is the long one.
 let c; before(async () => { for (const web of [false, true]) await build({ session: new Session('test') }, 'agent_demo', web); c = new Client() }); after(() => { for (const x of all) x.p.kill('SIGTERM') })
 
-/// Processes of the program at `path`.
-const running = async path => (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
+/// Processes of the program at `path`. Windows has no pgrep: there `path` is no pattern, and is compared with slashes.
+const running = async path => WIN ? +powershell(`@(Get-CimInstance Win32_Process | ? { $_.ProcessId -ne $PID -and "$($_.CommandLine)".Replace('\\', '/').Contains('${path}') }).Count`) : (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
 const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await f()) return true; return false }
 
 // The first four talk to one server, one after the other; everybody else brings their own.
@@ -88,14 +88,14 @@ test('a cancelled call stops, and a closed server leaves nothing behind', async 
   const said = () => d.loose.filter(m => m.params?.progressToken === 'p').map(m => m.params.message), plays = () => said().some(t => !t.startsWith('building')); for (let n = 0, t = Date.now(); !plays() && Date.now() - t < 30000; await sleep(50)) if (said().length > n) { n = said().length; t = Date.now() }
   assert.ok(plays(), `the last word: ${said().at(-1)}`)
   d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); assert.deepEqual((await d.ask('ping')).result, {})
-  const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); assert.ok(await until(() => !alive(pid), 5000)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/`])).out, '')
+  const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); assert.ok(await until(() => !alive(pid), 5000)); assert.equal(await running(`mcp-${d.p.pid}/`), 0)
 })
 test('several assistants build and run the same game at once', async () => {
   const l = [new Client(), new Client(), new Client()]; await Promise.all(l.map(x => x.init())); const r = await Promise.all(l.map((x, i) => x.tool('screenshot', { game: 'agent_demo', size: '320x180', play: `hold W ${i * 300 + 300}ms` }))); r.forEach(x => assert.ok(!x.isError, x.text)); assert.equal(new Set(r.map(x => /player \S+ \S+ \S+/.exec(x.text)[0])).size, 3); for (const x of l) x.p.stdin.end()
 })
 test('an interrupted command takes its game with it', async () => {
-  // A Mac starts the game from an app bundle when there is one already.
-  const s = 'test-int', exe = join(new Session(s).dir, '(bin|apps/starter.app/Contents/MacOS)/starter'); await build({ session: new Session(s) }, 'starter', false)
+  // A Mac starts the game from an app bundle when there is one already. On Windows no signal is heard, so the command ends without a word there, and its game with it.
+  const s = 'test-int', exe = WIN ? `${s}/bin/starter.exe` : join(new Session(s).dir, '(bin|apps/starter.app/Contents/MacOS)/starter'); await build({ session: new Session(s) }, 'starter', false)
   const p = spawn(join(ROOT, 'tools/bones'), ['screenshot', 'starter', '--frame', '20000'], { env: { ...process.env, BONES_SESSION: s }, stdio: 'ignore' }), gone = new Promise(ok => p.on('exit', ok))
   assert.ok(await until(async () => await running(exe) > 0, 60000)); p.kill('SIGTERM'); assert.ok(await Promise.race([gone.then(() => true), sleep(8000)]), 'the command ended'); assert.ok(await until(async () => await running(exe) === 0, 3000), 'the game ended')
 })
@@ -108,21 +108,31 @@ test('a web game serves its callers in turn', async () => {
   try {
     const a = await Link.open(p.r); await a.ask('state'); const long = a.ask('step 3000 none', { timeout: 60000 }), b = Link.open(p.r).then(l => l.ask('speed 0.5', { timeout: 60000 }))
     assert.equal((await long).tick, 3000); assert.equal((await a.ask('state')).tick, 3000); a.close(); assert.equal((await b).tick, undefined)
-  } finally { discard(p.r) }
+  } finally { await discard(p.r) }
+})
+test('on Windows a web game ends when it is stopped, though a file of its folder is held open', { skip: !WIN && 'elsewhere it hears a signal' }, async () => {
+  const s = new Session('test-held-' + process.pid), p = start(s, 'agent_demo', { web: await build({ session: new Session('test') }, 'agent_demo', true), size: '64x64', paused: true, stays: true }), { r } = p; let hold, freed
+  try {
+    Runs.keep(s, r); const l = await Link.open(r); await l.ask('state'); l.close(); const browser = powershell(`Get-CimInstance Win32_Process -Filter ParentProcessId=${r.pid} | % { $_.ProcessId }`).split(/\s+/).map(Number); assert.ok(browser.length && browser.every(alive))
+    hold = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$h = [IO.File]::OpenRead('${join(r.dir, '.owner')}'); 'held'; Start-Sleep 30`], { stdio: ['ignore', 'pipe', 'ignore'] }); freed = new Promise(ok => hold.on('exit', ok)); await new Promise(ok => hold.stdout.once('data', ok))
+    await Runs.stop(s, r); assert.ok(!alive(r.pid)); assert.ok(await until(() => !browser.some(alive), 3000), 'its browser'); assert.ok(existsSync(r.dir)); assert.deepEqual(readdirSync(join(s.dir, 'run')), [])
+  } finally { hold?.kill(); await freed; await discard(r); assert.ok(!existsSync(r.dir)); rmSync(s.dir, { recursive: true, force: true }) }
 })
 test('the socket of a game lets only the token in', async () => {
   const ctx = { session: new Session('test') }, exe = await build(ctx, 'agent_demo', false), p = start(ctx.session, 'agent_demo', { exe, size: '64x64', paused: true })
   try {
-    const l = await Link.open(p.r); await l.ask('state'); assert.equal(statSync(p.r.sock).mode & 0o777, 0o600); assert.equal(statSync(p.r.dir).mode & 0o777, 0o700); l.close()
-    const say = t => new Promise(ok => { const s = connect(p.r.sock); let got = ''; s.on('connect', () => s.write(t)); s.on('data', d => { got += d; if (got.includes('\n')) { s.destroy(); ok(got) } }); s.on('error', () => {}); s.on('close', () => ok(got)); setTimeout(() => { s.destroy(); ok(got) }, 1500) })
+    const l = await Link.open(p.r); await l.ask('state'); l.close()
+    // Who may open the pipe of Windows is tried in C: link_pipe in engine/rhi/native/test/host_test.c.
+    if (WIN) { assert.ok(!existsSync(p.r.sock)); assert.ok(readdirSync(door('')).includes(door(p.r.sock).slice(door('').length))) } else { assert.equal(statSync(p.r.sock).mode & 0o777, 0o600); assert.equal(statSync(p.r.dir).mode & 0o777, 0o700) }
+    const say = t => new Promise(ok => { const s = connect(door(p.r.sock)); let got = ''; s.on('connect', () => s.write(t)); s.on('data', d => { got += d; if (got.includes('\n')) { s.destroy(); ok(got) } }); s.on('error', () => {}); s.on('close', () => ok(got)); setTimeout(() => { s.destroy(); ok(got) }, 1500) })
     assert.equal(await say('1 state\n'), ''); assert.equal(await say('x'.repeat(48) + '\n1 state\n'), ''); assert.equal(await say(p.r.token.slice(0, -1) + '\n1 state\n'), ''); assert.equal(await say(p.r.token + 'x\n1 state\n'), ''); assert.equal(await say('\n1 state\n'), ''); assert.match(await say(p.r.token + '\n1 state\n'), /"ok":true/)
     assert.match(await say(p.r.token + '\nrubbish\n'), /"ok":false/); assert.match(await say(p.r.token + '\n1 step 999999999999999999999 none\n'), /from 1 to 36000/); assert.match(await say(p.r.token + '\n1 step 2 none 9999999999999:1:nan:x 1:999999:0:0\n'), /"id":1/); assert.match(await say(p.r.token + '\n1 camera 1 2\n'), /needs eye/); assert.match(await say(p.r.token + '\n1 speed -4\n'), /0.01 to 4/); assert.match(await say(p.r.token + '\n1 speed nan\n'), /0.01 to 4/); assert.match(await say(p.r.token + '\n1 camera 1e999 0 0 0 0 nan\n'), /needs eye/); assert.equal(await say(p.r.token + '\n' + 'y'.repeat(70000)), '')
     assert.match(await say(p.r.token + '\n2 state\n'), /"ok":true/); assert.equal(p.code, undefined)
     const w = await Link.open(p.r); process.kill(p.r.pid, 'SIGKILL'); await assert.rejects(w.ask('state'), /stopped while/)
-  } finally { discard(p.r) }
+  } finally { await discard(p.r) }
 })
 test('the token never reaches a log or a command line', async () => {
   const ctx = { session: new Session('test') }, exe = await build(ctx, 'agent_demo', false), p = start(ctx.session, 'agent_demo', { exe, size: '64x64', paused: true })
-  try { const l = await Link.open(p.r); await l.ask('step 5 all'); l.close(); assert.ok(!(await exec('ps', ['-o', 'command=', '-p', String(p.r.pid)])).out.includes(p.r.token)); assert.ok(!readFileSync(p.r.log, 'utf8').includes(p.r.token)); assert.ok(!readdirSync(ctx.session.dir).includes(p.r.token)) } finally { forget(p.r) }
+  try { const l = await Link.open(p.r); await l.ask('step 5 all'); l.close(); const line = WIN ? powershell(`(Get-CimInstance Win32_Process -Filter ProcessId=${p.r.pid}).CommandLine`) : (await exec('ps', ['-o', 'command=', '-p', String(p.r.pid)])).out; assert.match(line, /agent_demo/); assert.ok(!line.includes(p.r.token)); assert.ok(!readFileSync(p.r.log, 'utf8').includes(p.r.token)); assert.ok(!readdirSync(ctx.session.dir).includes(p.r.token)) } finally { await forget(p.r) }
 })
 })

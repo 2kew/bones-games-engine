@@ -116,10 +116,10 @@ uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStre
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
 void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
-// Windows also starts a full path with a drive or a backslash.
+// Windows also starts a full path with a backslash, or with a drive and a slash of either kind: `C:name` counts from a folder. `full` in engine/kit/kit.blood has the same rule.
 static int full_path(const uint8_t *p, size_t n) {
 #if defined(_WIN32)
-  if (n && (p[0] == '\\' || (n > 1 && p[1] == ':'))) return 1;
+  if (n && (p[0] == '\\' || (n > 2 && p[1] == ':' && (p[2] == '/' || p[2] == '\\')))) return 1;
 #endif
   return n && p[0] == '/'; }
 static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, size_t n) { snprintf(o, cap, "%s%.*s", full_path(p, n) ? "" : root, (int)n, p); }
