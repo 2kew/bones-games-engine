@@ -38,22 +38,29 @@ const calmly = async () => {
 const screens = () => {
   const real = performance.now, raf = globalThis.requestAnimationFrame, bad = []
   try {
-    for (const hz of [60, 120, 144, 240]) for (const cold of [true, false]) {
+    const screen = () => {
       let t = 0, next, work, at = -Infinity
       performance.now = () => t; globalThis.requestAnimationFrame = f => { next = f }
       const p = start(), context = { getCurrentTexture() {} }, read = p.join({ device: { webgl: true, context }, size: () => [1, 1], threads: () => 1, memory: () => 0, late: () => 0, loading: () => false })
       const game = p.game({ bones_frame() { t += work; context.getCurrentTexture() } })
-      const play = (rate, ms) => {
+      return (rate, ms, skip = 0) => {
         const beat = 1000 / rate; work = ms
-        for (let i = 0; i < 400; i++) { at = Math.max(at + beat, Math.floor(t / beat) * beat); t = Math.max(t, at); requestAnimationFrame(game.bones_frame); next(at) }
+        for (let i = 1; i <= (skip ? 1200 : 400); i++) { at = Math.max(at + beat, Math.floor(t / beat) * beat); if (skip && i % skip === 0) at += beat; t = Math.max(t, at); requestAnimationFrame(game.bones_frame); next(at) }
         return read()
       }
+    }
+    for (const hz of [60, 120, 144, 240]) for (const cold of [true, false]) {
+      const play = screen()
       if (!cold && play(hz, 1).info.hz !== hz) bad.push(`calm at ${hz}`)
       const m = play(hz, 25.5), by = verdict(digest(m)).by
       if (m.info.hz !== hz || by !== 'the page thread') bad.push(`${cold ? 'always slow' : 'slowed'} at ${hz}: ${m.info.hz}, ${by}`)
       if (play(hz, 2000 / hz).info.hz !== hz) bad.push(`every other beat at ${hz}`)
       if (hz > 60 && play(60, 1).info.hz !== 60) bad.push(`from ${hz} to 60`)
     }
+    for (const hz of [60, 120, 144, 240]) if (screen()(hz, 600 / hz, 50).info.hz !== hz) bad.push(`one beat in fifty lost at ${hz}`)
+    if (screen()(180, 600 / 180).info.hz !== 180) bad.push('in time at 180')
+    const move = screen()
+    if (move(144, 10).info.hz !== 144 || move(60, 10).info.hz !== 60) bad.push('busy from 144 to 60')
     return bad.join('; ') || true
   } finally { performance.now = real; if (raf) globalThis.requestAnimationFrame = raf; else delete globalThis.requestAnimationFrame }
 }
