@@ -91,11 +91,11 @@ const cases = {
   'three frames at most are on their way to the graphics card, but whoever plays with others goes on': async g => g.evaluate(async () => {
     const Q = bones.device.queue, ws = WebSocket, held = []; let ran = 0, first, last; await tick(200)
     Q.onSubmittedWorkDone = () => new Promise(r => { first ??= performance.now(); held.push(r) }); window.frame = () => { last = performance.now(); ran++; H.bones_plat_present() }
-    // More than three may begin while the oldest is at most 40 ms old: six at 144 Hz.
+    // More than three may begin in the first 40 ms: six at 144 Hz. At 75 and 100 Hz a beat falls on 40 ms; we read the clock a little after the host.
     await until(() => held.length > 2); await tick(300); const alone = ran, age = last - first
     for (const f of held.splice(0, held.length - 2)) f(); await until(() => ran > alone); await tick(200); const one = ran - alone
     window.WebSocket = class { close() { } send() { } }; const s = H.bones_plat_net_ws(...text(0, 'ws://x')); window.WebSocket = ws; const n = ran, from = performance.now(); await tick(1000); await until(() => ran > n + 8); const many = Math.round((ran - n) / (performance.now() - from) * 1000); H.bones_plat_net_close(s); delete Q.onSubmittedWorkDone; for (const f of held) f(); const m = ran, on = await until(() => ran > m + 5); window.frame = null
-    return (alone === 3 || alone > 3 && age <= 40) && one === 1 && ran > n + 8 && many < 24 && on && errors() === 0 || [alone, age, one, many, on].join() }),
+    return (alone === 3 || alone > 3 && age < 42) && one === 1 && ran > n + 8 && many < 24 && on && errors() === 0 || [alone, age, one, many, on].join() }),
   'the submits of a frame go together, but never past a write': async g => g.evaluate(async () => {
     const Q = bones.device.queue, real = Q.submit, sent = []; Q.submit = l => { sent.push(l.length); real.call(Q, l) }; const buf = () => H.bones_gpu_buffer(16, 140), a = buf(), b = buf(), set = v => H.bones_gpu_write_buffer(a, 0, words(400, [v])[0], 4), copy = (from, at) => H.bones_gpu_submit(...words(400, [16, from, 0, b, at, 4]))
     let mine = null; window.frame = () => { if (mine === null) { sent.length = 0; set(1); copy(a, 0); copy(a, 4); set(2); copy(a, 8); H.bones_gpu_destroy(1, a); mine = [...sent]; H.bones_plat_present(); setTimeout(() => { mine.push(...sent.slice(mine.length)) }) } else H.bones_plat_present() }
