@@ -150,6 +150,8 @@ pub struct Kit {
     pub picked_paused: Option<u64> = Option.None
     /// A page of the game stands in front, drawn between `begin` and `drawing`: the kit leaves out its own menu meanwhile.
     pub aside: bool = false
+    /// A text field drawn by the game outside Ui needs the keyboard this frame.
+    pub typing: bool = false
     /// Ticks played since the last start.
     pub ticks: u64 = 0
     /// Metres from the eye to the last sharp shadow, on High. Lower tiers take a share, but none less than 40.
@@ -160,7 +162,8 @@ pub struct Kit {
     pub cover: Vec<Cover> = []
     overlay: Vec<seq.Overlay> = []
     paint: ui.Painter
-    pad: ui.Pad
+    /// The pad for menus. Restore any filtered buttons before the next read_controls.
+    pub pad: ui.Pad
     /// The gamepads, up to eight: `k.pads.list[i]` is one, with sticks and triggers as the player wants them.
     pub pads: app.Pads
     /// The pad that plays, when several people play on this machine. With none it is whichever was used last.
@@ -381,17 +384,25 @@ fn Kit.equip(mut k: Kit) needs { rhi.Host } {
 //# The loop of a frame
 /// Starts a frame. When it returns false, return from yours.
 pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
+    let .Some(pad) = k.read_controls() else { return false }
+    k.use_controls(move pad)
+    true
+}
+/// First half of begin for a game with its own overlay. None ends the frame.
+/// Filter app.input and the returned action pad, then call use_controls.
+pub fn Kit.read_controls(mut k: Kit) -> Option<logic.Pad> needs { rhi.Host, plat.Plat } {
     if !k.app.begin() {
         // The window was closed in the settings: what was changed counts all the same.
         if k.menu == .Settings { k.save_settings() }
-        return false
+        return .None
     }
     if k.reel is .Some(r) {
         k.app.dt = r.dt
         k.app.time = r.time
         k.app.input = r.input.clone()
     }
-    if !k.agent.begin(mut k.app) { return false }
+    if !k.agent.begin(mut k.app) { return .None }
+    k.typing = false
     k.began = std.perf.now_ns()
     k.ui.wear(k.desc.letters)
     if k.reel.is_some() { k.quality.fix(2) }
@@ -401,7 +412,6 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.regrade = k.quality.tick(k.app) || first
     // Before the first picture nobody sees a stop.
     k.spare.begin(if k.at_once() || first { par.Share.ALL } else { k.goal() * if k.quality.still { 0.5 } else { 0.125 } })
-    let dt = k.app.dt
     let was_drawn = k.drawn
     k.drawn = k.agent.drawing()
     // As the last picture had it: `begin` of the interface forgets it. A tool that draws no pictures has no field.
@@ -416,7 +426,12 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.heroes = 0
     for g in mut k.cover { g.walkers.clear() }
     k.lights.clear()
-    let pad = k.hold_pads()
+    .Some(k.hold_pads())
+}
+/// Second half of begin, after the overlay has taken its share of the controls.
+pub fn Kit.use_controls(mut k: Kit, move pad: logic.Pad) needs { rhi.Host, plat.Plat } {
+    let dt = k.app.dt
+    let padded = k.writes && k.ui.writes_by_pad()
     if !k.seats.is_empty() { k.gather() }
     let playing = k.menu == .Play
     if playing && k.desc.stick_points && !k.aside {
@@ -478,7 +493,6 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         plat.Plat.capture_mouse(if open { 1 } else { 0 })
     }
     k.agent.zone_start("simulate")
-    true
 }
 /// Nobody waits for pictures, but they have to be exact: without a window, in films and when a tool plays. Then nothing is put off to later frames.
 pub fn Kit.at_once(k: Kit) -> bool { k.app.headless || k.agent.on || k.reel.is_some() }
@@ -751,7 +765,7 @@ pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
         }
         k.menus()
         k.ui.finish()
-        k.app.keyboard(k.ui.wants_keyboard())
+        k.app.keyboard(k.typing || k.ui.wants_keyboard())
     }
     let _ = k.lens()
     k.listen()
@@ -960,7 +974,7 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     }
     k.spoke = false
     k.cursor.draw(mut k.ui.canvas, k.ui.scale, k.ui.theme.accent)
-    k.app.keyboard(k.ui.wants_keyboard())
+    k.app.keyboard(k.typing || k.ui.wants_keyboard())
     // Only when something is wrong: a run replayed with pictures must report the same as one without.
     if k.agent.on {
         let wrong = std.text.join([p.text.clone() for p in k.ui.check()], "; ")
