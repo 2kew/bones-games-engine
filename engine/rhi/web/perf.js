@@ -105,6 +105,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     const fits = h => d.filter(x => { const n = x * h / 1000; return Math.abs(n - Math.round(n)) < .08 }).length >= d.length * .95
     // Most gaps with time to spare tell the rate. Otherwise try the slowest usual screen of at least 60 Hz whose whole beats fit nearly all gaps.
     // That guess fails when every other beat was missed from the start, when a game nearly fills each beat of a slower screen, and on a variable screen.
+    // A slow game asked while it moves to another screen may be given too fast a one until it is calm again: gaps of both are in the list.
     if (beats.filter(b => b[1]).length > beats.length / 2) guess = rate; else if (!guess || !fits(guess)) guess = HZ.find(h => h >= 60 && fits(h)) ?? 0
     return Math.max(rate, guess) }
   const info = () => { const a = ctx?.adapter, [width, height] = ctx?.size() ?? [0, 0]; return { adapter: a ? [a.vendor, a.architecture, a.description].filter(Boolean).join(' ') : '', cores: G.navigator?.hardwareConcurrency ?? 0, dpr: ctx?.dpr?.() ?? G.devicePixelRatio ?? 1, width, height, threads: ctx?.threads() ?? 1, worker: typeof document === 'undefined', hz: hz() } }
