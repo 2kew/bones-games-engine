@@ -1,0 +1,41 @@
+/// Start in a window or in a browser. Report a bad costume or move at startup.
+namespace sword_hit
+
+pub fn main() -> u8 {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        let g = init() catch { cast.Bad { why } => { app.log(why); return 1 } }
+        // Tools can go back to a moment they saved.
+        let saves: Vec<Game> = []
+        let times = g.k.app.headless && app.env("BONES_TIMES") == .Some("1")
+        let (total, frames) = (0u64, 0u64)
+        while !g.k.app.quit {
+            frame(mut g)
+            if times && g.k.app.frame > 30 {
+                total += g.k.cpu_ns
+                frames += 1
+            }
+            if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) {
+                g.k.keep(now.k)
+                g.session = now.session
+            }
+        }
+        if frames > 0 { app.log("CPU recording: ${total / frames} ns per frame over $frames frames") }
+        g.session.close()
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 {
+    provide { rhi.Host, plat.Plat, par.Web } {
+        let g = init() catch { cast.Bad { why } => { app.log(why); return 0 } }
+        std.hot.box_new(move g)
+    }
+}
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, plat.Plat, par.Web } {
+        if h == 0 { return }
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        if g.k.app.quit { g.session.close() }
+        std.hot.box_put(h, move g)
+    }
+}

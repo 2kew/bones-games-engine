@@ -1,0 +1,179 @@
+/// The sounds of the sword: three kinds of hit, the swing before it and the fall after it, all recipes that the engine renders.
+/// The pause on contact needs nothing: a hit starts on its tick and rings through it. Never pause or stop a voice for it.
+namespace sword_hit
+
+/// Each kind of hit has that many takes. They differ a little, and none comes twice in a row.
+const TAKES: u64 = 4
+/// The blade sticks. Low and dull, over in a fifth of a second.
+const THUD: str = """
+    sound thud high 40 drive 0.1
+    # contact: a dull slap of cloth
+    noise color 0.8 band 1000 q 0.7 attack 0.0005 decay 0.035 gain 2.4
+    # body: the weight, a knock above it that small speakers can play, and the skin of a drum
+    sine freq 185 freq_end 64 sweep 0.055 attack 0.001 decay 0.2 gain 0.62
+    sine freq 430 freq_end 205 sweep 0.035 attack 0.001 decay 0.1 gain 0.85
+    modal membrane freq 215 decay 0.15 hard 0.8 damp 0.45 gain 1.7
+    # tail: leather and cloth give way round the blade
+    bursts at 0.035 freq 350 freq_end 1500 density 170 grain 0.014 q 1.5 attack 0.01 decay 0.17 gain 1.6
+    noise at 0.03 color 1.2 low 900 low_end 320 attack 0.015 decay 0.2 gain 0.55
+"""
+/// The blade rings. Bright, several tones that do not fit together, so that it is steel and no bell.
+const METAL: str = """
+    sound metal high 100
+    # contact: a tick, and the weight of the blade behind it
+    noise color 0 band 4800 q 0.6 attack 0.0003 decay 0.014 gain 1.1
+    modal wood freq 430 decay 0.06 hard 0.7 gain 0.8
+    # body: the blade
+    modal bar freq 1320 decay 0.5 hard 1 damp 0.35 rough 0.015 gain 0.65
+    modal plate freq 2140 decay 0.3 hard 1 damp 0.4 rough 0.015
+    # tail: its edge rings on
+    modal glass at 0.003 freq 2790 decay 0.5 hard 1 damp 0.35 rough 0.012 gain 0.45
+"""
+/// The blade goes on through. A tear that falls from high to low, no tone in it.
+const SLASH: str = """
+    sound slash high 50 drive 0.14
+    # contact: the edge opens the cloth, and a small push
+    noise color 0.1 band 4200 q 0.5 attack 0.0005 decay 0.02 gain 1.5
+    sine freq 200 freq_end 80 sweep 0.045 attack 0.001 decay 0.09 gain 0.4
+    # body: the tear
+    noise color 0.4 band 4600 band_end 1100 sweep 0.13 q 1 attack 0.002 hold 0.045 decay 0.16 gain 1.5
+    bursts freq 1800 freq_end 6000 density 500 grain 0.006 hold 0.02 decay 0.14 gain 0.45
+    # tail: cloth falls back
+    noise at 0.07 color 1 band 800 band_end 320 q 0.7 attack 0.03 decay 0.17 gain 0.5
+"""
+/// A body in armour sits down hard, and 0.31 s later its back meets the ground: the times of the `death` move.
+const FALL: str = """
+    sound fall high 35
+    # the hips
+    noise color 1 band 700 q 0.6 attack 0.002 decay 0.05 gain 0.8
+    sine freq 110 freq_end 58 sweep 0.07 attack 0.003 decay 0.15 gain 0.25
+    modal membrane freq 205 decay 0.12 hard 0.8 damp 0.5 gain 0.8
+    # cloth on the way down
+    noise at 0.05 color 1.2 band 520 q 0.6 attack 0.15 decay 0.25 gain 0.2
+    # the back: the weight, and an arm after it
+    noise at 0.31 color 1 band 700 q 0.6 attack 0.002 decay 0.05 gain 1.8
+    sine at 0.31 freq 105 freq_end 48 sweep 0.09 attack 0.003 decay 0.22 gain 0.6
+    modal membrane at 0.31 freq 190 decay 0.13 hard 0.8 damp 0.5 gain 1.8
+    modal membrane at 0.4 freq 240 decay 0.1 hard 0.8 damp 0.5 gain 0.9
+    # plates and cloth come to rest
+    modal plate at 0.33 freq 940 decay 0.09 hard 0.6 damp 0.6 rough 0.08 gain 0.35 repeat 4 every 0.05 jitter 0.6 fade 0.7
+    noise at 0.36 color 1.2 band 480 q 0.6 attack 0.03 decay 0.24 gain 0.5
+"""
+/// The kinds of hit, the seed of each take, and the level that makes all of them equally loud.
+const HITS: [str; 3] = ["thud", "metal", "slash"]
+const SEEDS: [[u32; 4]; 3] = [[1, 4, 6, 12], [6, 17, 22, 31], [3, 7, 11, 16]]
+const LEVELS: [[f32; 4]; 3] = [[0.652, 0.652, 0.669, 0.589], [0.484, 0.502, 0.412, 0.452], [0.286, 0.323, 0.272, 0.266]]
+/// The swings, and how many seconds after its start the blade of each arrives.
+const SWINGS: [str; 3] = ["swing_quick", "swing_middle", "swing_slow"]
+const ARRIVES: [f32; 3] = [0.10, 0.18, 0.29]
+const SWING_TAKES: u64 = 2
+
+fn read(text: str) -> mixer.Recipe {
+    match mixer.Recipe.parse(text) {
+        .Ok(r) => r.clone()
+        .Err(_) => mixer.Recipe {}
+    }
+}
+/// One take of a hit. The tones of the blade stay, for it is the same blade: only where it is struck changes.
+fn hit_recipe(kind: u64, take: u64) -> mixer.Recipe {
+    let r = read(match kind { 0 => THUD, 1 => METAL, _ => SLASH })
+    let seed = SEEDS[kind][take]
+    if kind == 1 { r.seed = seed } else { r.vary(seed) }
+    r.gain = LEVELS[kind][take]
+    r
+}
+/// Air at the blade: it swells, climbs, and is gone as the blade arrives.
+fn swing_recipe(k: u64, take: u64) -> mixer.Recipe {
+    let rise = ARRIVES[k] - 0.022
+    let late = ARRIVES[k] * 0.55
+    let top: f32 = [2600.0f32, 2100.0f32, 1650.0f32][k] * [1.0f32, 0.93f32][take]
+    let low = mixer.Layer { kind: .Noise, color: 0.8, band: top * 0.24, band_end: top, sweep: rise, q: 1.5, attack: rise, decay: 0.07 }
+    let high = mixer.Layer { kind: .Noise, at: late, color: 0.3, band: top * 1.2, band_end: top * 2.4, sweep: rise - late, q: 1.6, attack: rise - late, decay: 0.05, gain: 0.4 }
+    mixer.Recipe { name: SWINGS[k].clone(), seed: (take + 1).to_u32(), gain: 0.17, high: 120.0, layers: [low, high] }
+}
+fn fall_recipe(take: u64) -> mixer.Recipe {
+    let r = read(FALL)
+    r.vary([2u32, 5u32][take])
+    r.gain = 0.4
+    r
+}
+
+// ---- In the game
+
+/// Gives all of them to the kit: twelve hits, six swings, two falls. They are made behind the pictures, those that are played first.
+fn teach(mut k: kit.Kit) {
+    for i in 0..HITS.len() { for t in 0..TAKES { k.add_sound("${HITS[i]}$t", hit_recipe(i, t)) } }
+    for i in 0..SWINGS.len() { for t in 0..SWING_TAKES { k.add_sound("${SWINGS[i]}$t", swing_recipe(i, t)) } }
+    for t in 0..2u64 { k.add_sound("fall$t", fall_recipe(t)) }
+}
+/// Which take comes next. Put it back with the moment, `Blows {}`: then the same blows bring the same takes, whatever the kind, and two
+/// versions of a hit are compared fairly.
+@derive(Copy) struct Blows { r: mixer.Rng = mixer.Rng { s: 90210 }, last: u64 = 0, swings: u64 = 0 }
+
+fn Blows.next(mut b: Blows) { b.last = (b.last + 1 + b.r.below(TAKES - 1)) % TAKES }
+/// On the tick of contact. `sound` and `volume` are the dials; `none` is silent, but counts.
+fn Blows.hit(mut b: Blows, mut k: kit.Kit, sound: str, volume: f32) {
+    b.next()
+    let pitch = 1.0 + 0.015 * b.r.both()
+    if sound != "none" && volume > 0.0 { k.play("$sound${b.last}", mixer.Play { gain: volume, pitch }) }
+}
+/// Which swing fits a wind-up, and how far into it to start, so that its end meets the blade. The hit comes `ticks - 1` ticks after the first.
+fn swing_of(windup_ms: f32) -> (u64, f32) {
+    let left = ((windup_ms * 0.06).round() - 1.0) / 60.0
+    let i: u64 = if left <= ARRIVES[0] { 0 } else if left <= ARRIVES[1] { 1 } else { 2 }
+    (i, std.f32.max(ARRIVES[i] - left, 0.0))
+}
+/// On the first tick of a swing.
+fn Blows.swing(mut b: Blows, mut k: kit.Kit, windup_ms: f32, volume: f32) {
+    let (i, from) = swing_of(windup_ms)
+    b.swings += 1
+    if volume > 0.0 { k.play("${SWINGS[i]}${b.swings % SWING_TAKES}", mixer.Play { gain: volume, from, fade_in: 0.008 }) }
+}
+/// When the hips meet the ground, 48 ticks into the move.
+fn Blows.fall(mut b: Blows, mut k: kit.Kit, volume: f32) { if volume > 0.0 { k.play("fall${b.last % 2}", mixer.Play { gain: volume }) } }
+
+test "every take can be read, is short and clean, and all hits are about equally loud" {
+    let (low, high) = (100.0f32, -100.0f32)
+    for i in 0..HITS.len() { for t in 0..TAKES {
+        let r = hit_recipe(i, t)
+        assert r.name == HITS[i] && r.layers.len() >= 5
+        let c = r.render()
+        let q = mixer.analyse(c)
+        assert q.problems() == "" && c.seconds() < 0.55 && c.peak() < 0.7
+        // Half its height within 5 ms: the ear and the pause meet.
+        let (top, at) = (c.peak() * 0.5, 0u64)
+        while c.l[at].abs() < top { at += 1 }
+        assert at < 240
+        // Loudness over the same 0.4 s for all, however short they are.
+        let x = c.l.clone()
+        while x.len() < 19200 { x.push(0.0) }
+        let loud = mixer.analyse(mixer.Clip.mono("hit", move x)).loudest
+        low = std.f32.min(low, loud)
+        high = std.f32.max(high, loud)
+    } }
+    assert high - low < 3.0 && low > -27.0
+    for t in 0..2u64 { assert mixer.analyse(fall_recipe(t).render()).problems() == "" }
+}
+test "a swing is loudest just before the blade arrives and gone soon after" {
+    for ms in [67.0f32, 83.0, 150.0, 233.0, 300.0] {
+        let (i, from) = swing_of(ms)
+        let c = swing_recipe(i, 0).render()
+        let (start, hit) = ((from * 48000.0).to_u64(), (ARRIVES[i] * 48000.0).to_u64())
+        assert start < hit && ((hit - start).to_f32() / 48000.0 - ((ms * 0.06).round() - 1.0) / 60.0).abs() < 0.0001
+        let (before, after) = (0.0f32, 0.0f32)
+        for j in start..c.frames() { if j < hit { before = std.f32.max(before, c.l[j].abs()) } else if j > hit + 720 { after = std.f32.max(after, c.l[j].abs()) } }
+        assert before > 0.1 && after < before * 0.1
+    }
+}
+test "no take comes twice in a row, and the same start brings the same takes" {
+    let (a, b, seen) = (Blows {}, Blows {}, [0u32; 4])
+    let was: u64 = 9
+    for _ in 0..100u32 {
+        a.next()
+        b.next()
+        assert a.last == b.last && a.last != was
+        was = a.last
+        seen[was] += 1
+    }
+    for n in seen { assert n > 10 }
+}

@@ -1,0 +1,176 @@
+namespace sword_hit
+
+// Named points on the metalwork, measured once in the bind pose.
+// Each plate follows one joint. Keep the vertex to find it again in a pose.
+@derive(Copy) struct Mark { mesh: u64 = 0, vertex: u64 = 0 }
+fn Mark.on(c: Mark, a: cast.Cast, skin: [math.Mat4]) -> math.Vec3 {
+    let m = a.models[0].meshes[c.mesh]
+    let joint = m.joints[c.vertex * 4].to_u64()
+    // Stop just clear of the steel. The tip has a small, blunt end.
+    skin[joint].transform_point3(m.at(c.vertex)).sub(v3(0.0, 0.0, 0.00065))
+}
+// Keep to the chosen joint so nearby trim on a moving limb never takes the blow.
+fn Mark.plate(foe: cast.Cast, bone: str, aim: math.Vec3) -> Mark fails { cast.Bad } {
+    let joint = foe.rig.find(bone)
+    let (spot, best) = (Mark {}, 1.0f32)
+    for j in 0..foe.models[0].meshes.len() {
+        let m = foe.models[0].meshes[j]
+        if m.material != cast.STEEL { continue }
+        for i in 0..m.vertex_count() {
+            if foe.rig.skin[m.joints[i * 4].to_u64()].to_i32() != joint { continue }
+            let dist = m.at(i).distance(aim)
+            if dist < best { spot = Mark { mesh: j, vertex: i }; best = dist }
+        }
+    }
+    if best == 1.0 { fail cast.Bad { why: "No steel on $bone" } }
+    spot
+}
+struct Contact {
+    joint: u64, hand: u64, home: anim.Xf, grip: math.Vec3, tip: math.Vec3
+    chest: Mark, shoulder: Mark, ribs: Mark, helmet: Mark, hip: Mark, thigh: Mark
+}
+fn Contact.mark(c: Contact, place: Place) -> Mark {
+    match place {
+        .Chest => c.chest
+        .Shoulder => c.shoulder
+        .Ribs => c.ribs
+        .Helmet => c.helmet
+        .Hip => c.hip
+        .Thigh => c.thigh
+    }
+}
+fn Contact.measure(player: cast.Cast, foe: cast.Cast) -> Contact fails { cast.Bad } {
+    let home = anim.Xf {}
+    let joint = player.rig.skin.len()
+    for w in player.weapons { if w.name == "sword" {
+        home = w.home
+        for i in 0..player.rig.skin.len() { if player.rig.skin[i] == w.joint { joint = i } }
+    } }
+    if joint == player.rig.skin.len() { fail cast.Bad { why: "Sword joint missing" } }
+    let grip = home.p
+    let tip = home.point(v3(0.0, 0.960, 0.0))
+    let hand = player.rig.skin.len()
+    for i in 0..player.rig.skin.len() {
+        if player.rig.skin[i].to_i32() == player.rig.find("hand_r") { hand = i }
+    }
+    if hand == player.rig.skin.len() { fail cast.Bad { why: "Missing sword hand" } }
+    Contact { joint, hand, home, grip, tip
+        chest: Mark.plate(foe, "chest", v3(0.0, foe.height * 0.73, -0.32))?
+        shoulder: Mark.plate(foe, "arm_l", v3(-0.260, 1.46, -0.127))?
+        ribs: Mark.plate(foe, "chest", v3(-0.09, 1.24, -0.13))?
+        helmet: Mark.plate(foe, "head", v3(0.0, 1.80, -0.14))?
+        hip: Mark.plate(foe, "hips", v3(-0.17, 1.01, -0.24))?
+        thigh: Mark.plate(foe, "thigh_l", v3(-0.14, 0.60, -0.27))?
+    }
+}
+
+// Leave room for the full blade and the step into the cut. Only the drawing
+// uses this distance. The two walkers still test reach at their own positions.
+fn space(f: Feel) -> f32 { 0.18 + f.lunge * 0.5 }
+fn Impact.touch(h: Impact, f: Feel) -> math.Vec3 {
+    let s = h.size(f)
+    let p = h.target.point(v3(h.plate.x * s.x, h.plate.y * s.y, h.plate.z * s.x))
+    p.add(h.way.scale(space(f)))
+}
+
+// Slide the stance along the line of attack until the grip is one blade
+// length from the mark. Turn just the sword around that grip, in actor space.
+fn Contact.stop(c: Contact, h: Impact, f: Feel) -> (anim.Xf, math.Mat4) {
+    let blade = h.pose[c.joint]
+    let grip = blade.transform_point3(c.grip)
+    let edge = blade.transform_point3(c.tip).sub(grip)
+    let to = h.touch(f).sub(h.guard.point(grip))
+    let along = to.dot(h.way)
+    let cross = to.sub(h.way.scale(along))
+    let reach = (edge.dot(edge) - cross.dot(cross)).max(0.0).sqrt()
+    let root = h.guard
+    root.p = root.p.add(h.way.scale(along - reach))
+    let aim = root.inverse().point(h.touch(f)).sub(grip)
+    let turn = math.Quat.from_rotation_arc(edge.normalize_or_zero(), aim.normalize_or_zero())
+    let pivot = anim.Xf { p: grip }
+    let fix = pivot.mul(anim.Xf { q: turn }).mul(pivot.inverse())
+    (root, fix.to_mat4().mul(blade))
+}
+
+// The left hand lets go for a sweep. Turning both arms and the weapon together
+// around the line through the shoulders keeps both wrists and elbows intact.
+// The chest takes the rest of the turn. The sword's own joint is on the hips.
+@derive(Copy) struct Shoulders { left: math.Vec3, right: math.Vec3, chest: math.Vec3 }
+fn shoulders(a: cast.Actor) -> Shoulders {
+    let r = a.cast.rig
+    Shoulders { left: a.world[r.find("arm_l").to_u64()].p, right: a.world[r.find("arm_r").to_u64()].p,
+        chest: a.world[r.find("chest").to_u64()].p }
+}
+fn about(p: math.Vec3, q: math.Quat) -> anim.Xf { anim.Xf { p: p.sub(q.mul_vec3(p)), q } }
+fn Shoulders.raise(s: Shoulders, angle: f32) -> anim.Xf {
+    let across = s.right.sub(s.left).normalize_or_zero()
+    if across.x < 0.0 { across = across.scale(-1.0) }
+    about(s.left, math.Quat.from_axis_angle(across, angle))
+}
+fn Contact.turn(c: Contact, r: anim.Rig, mut pose: [math.Mat4], arms: anim.Xf, body: anim.Xf) {
+    let upper = body.to_mat4()
+    let hands = body.mul(arms).to_mat4()
+    let (left, right, chest) = (r.find("arm_l"), r.find("arm_r"), r.find("chest"))
+    for i in 0..pose.len() {
+        let j = r.skin[i].to_i32()
+        while j >= 0 && j != left && j != right && j != chest { j = r.parent[j.to_u64()] }
+        if j == left || j == right || i == c.joint { pose[i] = hands.mul(pose[i]) }
+        else if j == chest { pose[i] = upper.mul(pose[i]) }
+    }
+}
+
+// The distance of the tip from the chest after raising the arms gives a
+// sphere. Slide the stance along the attack line to put the mark on it.
+fn Contact.aim(c: Contact, r: anim.Rig, h: Impact, f: Feel) -> (anim.Xf, Vec<math.Mat4>) {
+    let pose = h.pose.clone()
+    if !h.varied {
+        let (root, blade) = c.stop(h, f)
+        pose[c.joint] = blade
+        return (root, pose)
+    }
+    let s = h.shoulders
+    let tip = pose[c.joint].transform_point3(c.tip)
+    let to = h.touch(f).sub(h.guard.point(s.chest))
+    let pitch = ((to.y - (tip.y - s.chest.y)) * 0.52).clamp(-0.62, 0.42)
+    let arms = s.raise(pitch)
+    let edge = arms.point(tip).sub(s.chest)
+    let along = to.dot(h.way)
+    let cross = to.sub(h.way.scale(along))
+    let reach = (edge.dot(edge) - cross.dot(cross)).max(0.0).sqrt()
+    let root = h.guard
+    root.p = root.p.add(h.way.scale(along - reach))
+    let aim = root.inverse().point(h.touch(f)).sub(s.chest)
+    let q = math.Quat.from_rotation_arc(edge.normalize_or_zero(), aim.normalize_or_zero())
+    c.turn(r, mut pose, arms, about(s.chest, q))
+    (root, pose)
+}
+
+// Carry the tilt through the last part of the swing.
+// The moving target is still at full height,
+// so anticipate how far it will compress at the hit. A blow that finds
+// nothing lets the tilt go again in a few ticks.
+fn Duel.lean(d: Duel, f: Feel) -> math.Vec3 {
+    let (to, most) = (math.Vec3.ZERO, 0.13f32)
+    if d.winding && f.places != "chest" { to = d.lean_to(f); most = 0.35 }
+    let step = to.sub(d.tilt)
+    if step.length() <= most { to } else { d.tilt.add(step.scale(most / step.length())) }
+}
+fn Duel.lean_to(d: Duel, f: Feel) -> math.Vec3 {
+    let place = d.order.next(f.places)
+    let p = d.mark.mark(place).on(d.foe.cast, d.stance.skin)
+    let size = logic.squash(f.squash)
+    let target = d.hero.actor.at().inverse().point(d.foe.at().point(v3(p.x * size.x, p.y * size.y, p.z * size.x)))
+    let t = smooth(((d.clip / d.event() - 0.35) / 0.65).clamp(0.0, 1.0))
+    let height = target.y - (if d.sweep { 1.12 } else { 1.44 })
+    v3(height * 0.18, -target.x * 0.67, (height * 0.52).clamp(-0.62, 0.42)).scale(t)
+}
+fn Duel.guide(d: Duel) -> Vec<math.Mat4> {
+    let a = d.hero.actor
+    let pose = a.skin.clone()
+    if d.tilt.length_sq() > 0.0 {
+        let s = shoulders(a)
+        let body = math.Quat.from_rotation_y(d.tilt.y).mul(math.Quat.from_rotation_x(d.tilt.x))
+        d.mark.turn(a.cast.rig, mut pose, s.raise(d.tilt.z), about(s.chest, body))
+    }
+    pose
+}

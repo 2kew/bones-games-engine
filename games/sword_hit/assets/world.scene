@@ -1,0 +1,40 @@
+// An open practice court. Low rails keep both fighters in view.
+scene world min=-60,-12,-60 max=60,32,60
+entity blade tags=stock
+  model file=sword.glb
+entity air
+  sun azimuth=232 height=36 power=5.2 color=#ffe5bf
+  sky zenith=#5187ae horizon=#fde3b5 ground=#474745 fog=0.056
+entity ground at=0,-0.5,0
+  terrain size=110 relief=5 scale=22 flat=19 seed=17 color=#456256 second=#577054
+  material say=grass
+  vary
+entity court
+  model file=court.txt
+entity north at=0,0,-5.6
+  model file=rail.txt
+entity west at=-5.6,0,0 yaw=90
+  model file=rail.txt
+entity east at=5.6,0,0 yaw=-90
+  model file=rail.txt
+entity south at=0,0,5.6 yaw=180
+  model file=rail.txt
+entity grove at=-12,-0.45,-13
+  model file=pine.txt with="h=4.8"
+  place row of 6 every 5.2
+entity ridge at=-14,-0.45,-17
+  model file=pine.txt with="h=5.7"
+  place row of 9 every 3.7
+entity edge at=13,-0.45,-6 yaw=90
+  model file=pine.txt with="h=4.6"
+  place row of 5 every 3
+entity sapling at=4.1,-0.45,-10
+  model file=pine.txt with="h=2.8"
+entity fir at=9.2,-0.45,-11
+  model file=pine.txt with="h=3.6"
+entity fir_left at=-0.1,-0.45,-10.3
+  model file=pine.txt with="h=3.3"
+entity banner_left at=-1.5,0,-5.3
+  model file=banner.txt
+entity banner_right at=5.15,0,-5.3
+  model file=banner.txt

@@ -1,0 +1,78 @@
+namespace sword_hit
+
+/// Around the visor the front projects to a keel. The bevel returns into
+/// the eye opening, where a smaller, black shell closes the gap.
+fn visor(a: f32, row: u64) -> math.Vec3 {
+    let (x, z) = std.f32.sin_cos(a)
+    let face = z.max(0.0)
+    let keel = (1.0 - x.abs()) * face
+    let slit = anim.smooth(0.48, 0.58, z)
+    let chin = -49.0 - 23.0 * keel
+    let cheek = chin + 6.0
+    let low = 88.0 - slit * (9.0 + 7.0 * keel)
+    let high = 88.0 + 3.0 * slit
+    let brow = 95.0 + 59.0 * (1.0 - x.abs() * 0.55) * face
+    let (y, w, d, extra) = [
+        (chin, 96.0f32, 109.0f32, 29.0f32), (cheek, 95.0, 108.0, 30.0),
+        (26.0, 94.0, 110.0, 35.0), (low - 4.0, 109.0, 117.0, 43.0),
+        (low, 109.0, 117.0, 43.0), (low, 97.0, 105.0, 40.0),
+        (high, 97.0, 105.0, 40.0), (high, 110.0, 117.0, 43.0),
+        (high + 5.0, 110.0, 117.0, 42.0), (brow, 109.0 - 12.0 * face, 117.0 - 15.0 * face, 21.0),
+        (brow + (223.0 - brow) * 0.30, 105.0 - 19.0 * face, 112.0 - 20.0 * face, 9.0),
+        (brow + (223.0 - brow) * 0.58, 89.0 - 17.0 * face, 97.0 - 23.0 * face, 2.0),
+        (brow + (223.0 - brow) * 0.82, 62.0 - 10.0 * face, 67.0 - 14.0 * face, 0.0),
+        (221.0, 24.0, 24.0, 0.0), (224.0, 0.0, 0.0, 0.0)
+    ][row]
+    v3(w * x, y, -d * z - extra * keel)
+}
+fn helmet(mut s: cast.Sculpt, p: Plate) {
+    let n: u32 = 32
+    for half in 0..2u64 {
+        let rows: u32 = if half == 0 { 5 } else { 8 }
+        s.tube(cast.STEEL, n, rows) { u, v =>
+            let k = half * 6 + (v * rows.to_f32()).round().to_u64()
+            let c = if k == 5 || k == 6 { dark() } else { steel() }
+            p.point(visor(std.f32.TAU * u, k), c)
+        }
+    }
+    s.tube(cast.WOOL, n, 2) { u, v =>
+        let q = visor(std.f32.TAU * u, 5)
+        p.point(v3(q.x, 58.0 + 52.0 * v, q.z), math.Vec3.ZERO)
+    }
+    let count = n / 2
+    p.trim(mut s, [visor((i.to_f32() / count.to_f32() - 0.5) * std.f32.PI, 9) for i in 0..=count], math.Vec3.Y)
+    p.trim(mut s, [visor(0.0, i) for i in 9..=13u64], math.Vec3.X)
+    for sign in [-1.0f32, 1.0] {
+        let path = [visor(sign * i.to_f32() * 0.19634954, 1) for i in 0..=5u32]
+        for i in 1..=4u32 {
+            let t = i.to_f32() / 4.0
+            let q = visor(sign * (0.98175 + 0.58905 * t * t), 2)
+            path.push(v3(q.x + sign * (t * 21.0 - 6.0), anim.lerp(-41.0, 80.0, t), q.z))
+        }
+        p.trim(mut s, path, v3(sign, 0.0, -1.0))
+        let pin = Plate { at: p.at.add(mm(106.0 * sign, 81.0, 0.0)), turn: math.Quat.from_rotation_z(-sign * 1.5707963), ..p }
+        pin.shell(mut s, 16, [(-10.0, 24.0, 24.0), (5.0, 29.0, 29.0), (12.0, 26.0, 26.0), (13.0, 19.0, 19.0)], gold(), cast.STEEL)
+        pin.shell(mut s, 12, [(12.0, 18.0, 18.0), (15.0, 17.0, 17.0), (20.0, 13.0, 13.0), (22.0, 0.0, 0.0)], gold().scale(0.88), cast.LEATHER)
+    }
+    p.shell(mut s, 16, [(211.0, 33.0, 33.0), (219.0, 34.0, 34.0), (224.0, 29.0, 29.0), (240.0, 29.0, 29.0), (244.0, 34.0, 34.0), (249.0, 32.0, 32.0)], gold(), cast.STEEL)
+}
+fn plume(mut s: cast.Sculpt, p: Plate, root: cast.Bones, mid: cast.Bones, end: cast.Bones) {
+    let strands: u32 = 15
+    for i in 0..strands {
+        let (sn, cs) = std.f32.sin_cos(i.to_f32() * 2.39996)
+        let x = sn * 57.0
+        let y = cs * 41.0
+        let path = [
+            mm(x * 0.17, 232.0, 0.0), mm(x * 0.48, 270.0 + y * 0.44, 10.0 - y * 0.5),
+            mm(x, 302.0 + y, 69.0), mm(x, 274.0 + y * 0.73, 136.0 + y * 0.78),
+            mm(x * 0.83, 195.0 + y * 0.64, 177.0 + y), mm(x * 0.55, 77.0 + y, 203.0 + y),
+            mm(x * 0.23, 32.0 + y * 0.62, 234.0 + y * 0.80), mm(x * 0.11, 4.0 + 0.44 * y + 0.17 * x, 277.0 + y * 0.87 + x * 0.26)
+        ]
+        let c = red().scale(0.52 + 0.29 * cs + 0.14 * (i % 3).to_f32())
+        let k = cast.Strand { w: 0.021, d: 0.020, root: c, tip: c.scale(0.39), start: 0.56, twist: sn * 0.6, steps: 17, sides: 5 }
+        s.strand(cast.WOOL, [p.at.add(q) for q in path], math.Vec3.X, k) { t =>
+            let bend = root.mix(mid, anim.smooth(0.45, 0.67, t)).mix(end, anim.smooth(0.67, 0.94, t))
+            p.bone.mix(bend, 0.40 * anim.smooth(0.22, 0.56, t))
+        }
+    }
+}

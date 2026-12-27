@@ -1,0 +1,174 @@
+namespace sword_hit
+
+test "a miss saves the next place for the next hit and Replay restores the order" {
+    let first = practice()?
+    let d = first.clone()
+    for mode in ["around", "high_low", "any"] {
+        let f = Feel { places: mode.clone(), knockback: 0.65, ..bare_cut() }
+        let seen: Vec<Place> = []
+        for run in 0..2u32 {
+            d.moment(first)
+            let count = 0u64
+            for i in 1..740u32 {
+                if d.fallen >= 84 { d.return_foe(first) }
+                let hit = d.tick(i == 1 || i == 2 || (i >= 43 && i % 42 == 1), math.Vec2.ZERO, f)?
+                if i <= 93 { assert hit == (i == 9 || i == 93) }
+                if !hit { continue }
+                if run == 0 { seen.push(d.hit.place) }
+                else { assert d.hit.place == seen[count] }
+                count += 1
+            }
+            if run == 0 {
+                assert seen.len() >= 6
+                for i in 1..seen.len() { assert seen[i - 1] != seen[i] }
+                if mode == "around" {
+                    let places = [Place.Chest, Place.Shoulder, Place.Ribs, Place.Helmet, Place.Hip]
+                    for i in 0..seen.len() { assert seen[i] == places[i % 5] }
+                }
+                if mode == "high_low" {
+                    let places = [Place.Helmet, Place.Hip, Place.Shoulder, Place.Thigh]
+                    for i in 0..seen.len() { assert seen[i] == places[i % 4] }
+                }
+            } else { assert count == seen.len() }
+        }
+    }
+}
+
+test "the plain chest cut preserves the held pose and the hit tick" {
+    let d = practice()?
+    let f = Feel.current(bare_cut().dials())
+    assert f.places == "chest" && f.swings == "same" && f.react == 0.0
+    for i in 1..28u32 {
+        let hit = d.tick(i <= 2, math.Vec2.ZERO, f)?
+        assert hit == (i == 9 || i == 27)
+        if !hit { continue }
+        let (root, blade) = d.mark.stop(d.hit, f)
+        let (at, pose) = d.mark.aim(d.hero.actor.cast.rig, d.hit, f)
+        assert at.p.distance(root.p) == 0.0
+        for j in 0..pose.len() {
+            let old = if j == d.mark.joint { blade } else { d.hero.actor.skin[j] }
+            for p in [math.Vec3.ZERO, v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)] {
+                assert pose[j].transform_point3(p).distance(old.transform_point3(p)) == 0.0
+            }
+        }
+    }
+}
+
+fn check_places(d: Duel, f: Feel) {
+    // Reconstruct the vertex independently of the mark stored at contact.
+    let m = d.mark.mark(d.hit.place)
+    let mesh = d.foe.cast.models[0].meshes[m.mesh]
+    let p = mesh.at(m.vertex)
+    let posed = math.Vec3.ZERO
+    let skin = d.recoil(f)
+    for i in 0..4u64 {
+        let k = m.vertex * 4 + i
+        posed = posed.add(skin[mesh.joints[k].to_u64()].transform_point3(p).scale(mesh.weights[k]))
+    }
+    let h = d.hit
+    let s = h.size(f)
+    let armour = h.target.point(v3(posed.x * s.x, posed.y * s.y, posed.z * s.x)).add(h.way.scale(space(f)))
+    let (at, pose) = d.mark.aim(d.hero.actor.cast.rig, h, f)
+    let blade = pose[d.mark.joint]
+    assert at.point(blade.transform_point3(d.mark.tip)).distance(armour) < 0.01
+    assert armour.distance(h.touch(f)) < 0.001
+    // The hand and hilt must still have exactly their old relative position.
+    let r = d.hero.actor.cast.rig
+    for i in 0..r.skin.len() {
+        let j = r.skin[i].to_u64()
+        if r.names[j] == "hand_l" || r.names[j] == "hand_r" {
+            let hand = r.world[j].p
+            let before = h.pose[i].transform_point3(hand).distance(h.pose[d.mark.joint].transform_point3(d.mark.grip))
+            assert (pose[i].transform_point3(hand).distance(blade.transform_point3(d.mark.grip)) - before).abs() < 0.001
+        }
+    }
+}
+
+test "both cuts reach every mark during the full hold including live dial changes" {
+    let first = practice()?
+    for fast in [true, false] {
+        let d = first.clone()
+        let f = Feel { places: "around", hitstop_ms: 300.0, windup_ms: if fast { 67.0 } else { 300.0 },
+            recovery_ms: if fast { 100.0 } else { 600.0 }, ..bare_cut() }
+        let windup = ticks(f.windup_ms)
+        for i in 1..(windup + 37) {
+            let hit = d.tick(i == 1 || i == 2, math.Vec2.ZERO, f)?
+            assert hit == (i == windup || i == windup + 18)
+            if i < windup { continue }
+            assert d.hit.moved == 0
+            if hit {
+                assert d.sweep == (i > windup)
+                let saved = d.hit.clone()
+                for p in [Place.Chest, Place.Shoulder, Place.Ribs, Place.Helmet, Place.Hip, Place.Thigh] {
+                    d.hit.place = p
+                    d.hit.plate = d.mark.mark(p).on(d.foe.cast, d.stance.skin)
+                    for squash in [0.0f32, 0.064, 0.22] {
+                        for lunge in [0.0f32, 0.024, 0.30] {
+                            for swings in ["same", "fit"] {
+                                check_places(d, Feel { lunge, squash, swings: swings.clone(), react: 1.0, lift: 0.45, stagger_ms: 400.0, ..bare_cut() })
+                            }
+                        }
+                    }
+                }
+                d.hit = saved
+            }
+            check_places(d, f)
+        }
+    }
+}
+
+test "fitted cuts come down from above or sweep across without moving the event" {
+    let first = practice()?
+    let d = first.clone()
+    for mode in ["around", "high_low", "any"] {
+        for wind in [67.0f32, 183.2, 300.0] {
+            d.moment(first)
+            let f = Feel { places: mode.clone(), swings: "fit", react: 1.0, windup_ms: wind, ..bare_cut() }
+            for i in 1..96u32 {
+                let hit = d.tick(i % INTERVAL == 1, math.Vec2.ZERO, f)?
+                assert hit == (i >= ticks(wind) && (i - ticks(wind)) % INTERVAL == 0 && i <= 3 * INTERVAL + ticks(wind))
+                if hit {
+                    let p = d.hit.place
+                    assert d.sweep == (p is .Ribs || p is .Hip || p is .Thigh)
+                    check_places(d, f)
+                }
+                if d.winding { assert d.guide()[d.mark.joint].is_finite() }
+                if d.hit.moved == 3 {
+                    let skin = d.recoil(f)
+                    let moved = false
+                    for j in 0..skin.len() {
+                        assert skin[j].is_finite()
+                        if skin[j].transform_point3(math.Vec3.ZERO).distance(d.stance.skin[j].transform_point3(math.Vec3.ZERO)) > 0.05 { moved = true }
+                    }
+                    assert moved
+                }
+            }
+        }
+    }
+}
+
+test "six different targets land on metal at the intended height and side" {
+    let d = practice()?
+    let foe = d.foe.cast
+    let c = d.mark
+    for row in [(c.chest, "chest", 1.36f32), (c.shoulder, "arm_l", 1.47), (c.ribs, "chest", 1.25),
+        (c.helmet, "head", 1.79), (c.hip, "hips", 0.98), (c.thigh, "thigh_l", 0.64)] {
+        let (mark, name, height) = row
+        let m = foe.models[0].meshes[mark.mesh]
+        let p = m.at(mark.vertex)
+        // The exposed thigh plate is 73 mm deep and ends below the skirt.
+        let front = if name == "thigh_l" { -0.065f32 } else { -0.08 }
+        assert (p.y - height).abs() < 0.05 && p.z < front
+        if height < 1.30 || name == "arm_l" { assert p.x < -0.07 }
+        let joint = foe.rig.find(name)
+        assert m.material == cast.STEEL && foe.rig.skin[m.joints[mark.vertex * 4].to_u64()].to_i32() == joint
+    }
+    let aim = v3(0.0, foe.height * 0.73, -0.32)
+    let best = foe.models[0].meshes[c.chest.mesh].at(c.chest.vertex).distance(aim)
+    for m in foe.models[0].meshes {
+        if m.material != cast.STEEL { continue }
+        for i in 0..m.vertex_count() {
+            if foe.rig.skin[m.joints[4 * i].to_u64()].to_i32() == foe.rig.find("chest") { assert m.at(i).distance(aim) >= best }
+        }
+    }
+}

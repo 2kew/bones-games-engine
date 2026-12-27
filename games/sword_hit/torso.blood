@@ -1,0 +1,109 @@
+namespace sword_hit
+
+fn skirt(mut s: cast.Sculpt, hips: cast.Bones, left: cast.Bones, right: cast.Bones, a0: cast.Bones, a1: cast.Bones) {
+    // The lower pleats travel with each thigh in a deep bend. The folds
+    // nearest the waist hang from the hips under the lames.
+    s.sheet(cast.WOOL, 56, 6, true, 0.004) { u, v =>
+        let a = u * std.f32.TAU
+        let (sn, cs) = std.f32.sin_cos(a)
+        let fold = (a * 14.0).cos()
+        let y = [697.0f32, 722.0, 724.0, 787.0, 876.0, 966.0, 1055.0][(v * 6.0).round().to_u64()]
+        let t = (y - 697.0) / 358.0
+        let w = 288.0 - 126.0 * t + (4.0 + 8.0 * anim.smooth(0.0, 0.34, t)) * fold * (1.0 - t)
+        let c = if y < 723.0 { gold() } else { red().scale(0.74 + 0.21 * fold) }
+        let side = anim.smooth(-0.45, 0.45, sn)
+        let leg = left.mix(right, side)
+        // Carry the centre pleats along the lap. Only the lower rows need
+        // the extra pair of weights, leaving four influences at most.
+        if y <= 787.0 && cs > 0.0 { leg = leg.mix(a0.mix(a1, side), cs * (1.0 - anim.smooth(0.0, 0.38, sn.abs()))) }
+        let follow = 1.0 - anim.smooth(0.29, 0.92, t)
+        cast.Pt { p: mm(w * sn, y, -(w - 65.0 - 20.0 * t) * cs), c, b: hips.mix(leg, follow) }
+    }
+}
+fn breast(mut s: cast.Sculpt, p: Plate) {
+    let rows = [(1200.0f32, 128.0f32, 106.0f32), (1218.0, 135.0, 115.0), (1277.0, 153.0, 137.0),
+        (1347.0, 191.0, 162.0), (1401.0, 211.0, 170.0), (1460.0, 218.0, 162.0),
+        (1520.0, 199.0, 146.0), (1566.0, 142.0, 95.0), (1580.0, 78.0, 76.0)]
+    s.tube(cast.STEEL, 28, 8) { u, v =>
+        let a = u * std.f32.TAU
+        let (x, z) = std.f32.sin_cos(a - 0.48 * a.sin())
+        let (y, w, d) = rows[(v * 8.0).round().to_u64()]
+        let rise = (1.0 - x.abs()) * z.max(0.0)
+        let keel = rise.pow(9.0)
+        let shade = 0.65 + 0.35 * anim.smooth(0.0, 0.38, v) - 0.22 * anim.smooth(0.74, 1.0, v)
+        let flank = 1.0 - 0.19 * x.abs().pow(6.0) + 0.12 * keel
+        p.point(v3(x * w, y - 32.0 * rise * (1.0 - v), -d * z - 17.0 * rise - 16.0 * keel), steel().scale(shade * flank))
+    }
+    s.torus(cast.STEEL, 28, 6) { u, v =>
+        let (x, z) = std.f32.sin_cos(u * std.f32.TAU)
+        let (sy, cy) = std.f32.sin_cos(v * std.f32.TAU)
+        let rise = (1.0 - x.abs()) * z.max(0.0)
+        p.point(v3(x * (140.0 + 8.0 * cy), 1218.0 - 32.0 * rise + 9.0 * sy, -(120.0 + 8.0 * cy) * z - 21.0 * rise), gold())
+    }
+    // Three nested rings of the gorget.
+    p.shell(mut s, 16, [(1530.0, 73.0, 77.0), (1640.0, 71.0, 74.0), (1745.0, 68.0, 73.0)], dark(), cast.WOOL)
+    p.iron(mut s, [(1616.0, 88.0, 92.0), (1638.0, 81.0, 87.0), (1685.0, 77.0, 81.0), (1705.0, 71.0, 75.0)])
+    for i in 0..3u64 {
+        let w = [147.0f32, 117.0, 98.0][i]
+        let y = [1560.0f32, 1595.0, 1625.0][i]
+        let r = [98.0f32, 89.0, 81.0][i]
+        let h = [38.0f32, 32.0, 24.0][i]
+        let dip = [29.0f32, 12.0, 5.0][i]
+        s.tube(cast.STEEL, 24, 2) { u, v =>
+            let (x, z) = std.f32.sin_cos(u * std.f32.TAU)
+            let radius = anim.lerp(w, r, v)
+            p.point(v3(x * radius, y + v * h - dip * z * z * (1.0 - v), -z * (radius + 5.0)), steel())
+        }
+        p.rim(mut s, 24, w, w + 5.0, 6.0) { _x, z => y - dip * z * z }
+    }
+}
+fn waist(mut s: cast.Sculpt, p: Plate, hinge: cast.Bones) {
+    // Shingled lames over a flared base. The centre hangs lower than the sides.
+    for i in 0..3u64 {
+        let y = 975.0 + i.to_f32() * 72.0
+        let w = 237.0 - i.to_f32() * 33.0
+        let d = if i == 2 { 157.0f32 } else { 190.0 - i.to_f32() * 19.0 }
+        let h = if i == 2 { 115.0f32 } else { 88.0 }
+        let dip = if i == 2 { 20.0f32 } else { 0.0 }
+        s.tube(cast.STEEL, 24, 3) { u, v =>
+            let (x, z) = std.f32.sin_cos(u * std.f32.TAU)
+            let t = if v < 0.5 { 0.06 * v } else { v }
+            let c = steel().scale(if v > 0.9 { 0.36 } else { 1.0 })
+            p.point(v3((w - (if i == 0 { 47.0 } else { 40.0 }) * t) * x, y + h * t - dip * (1.0 - x.abs()), -(d - 39.0 * t) * z), c)
+        }
+        if i == 2 {
+            p.rim(mut s, 24, w, d, 6.5) { x, _z => y - dip * (1.0 - x.abs()) }
+        } else {
+            let path: Vec<math.Vec3> = []
+            for k in 0..=20u32 {
+                let (x, z) = std.f32.sin_cos(0.48 + k.to_f32() * 0.26616)
+                path.push(v3(w * x, y, -d * z))
+            }
+            p.trim(mut s, path, math.Vec3.Y)
+        }
+        if i < 2 {
+            for sign in [-1.0f32, 1.0] {
+                let q = v3(sign * (w - 18.0) * 0.645, y + 34.0, -(d - 11.0) * 0.763)
+                s.lump(cast.STEEL, p.point(q, gold()).p, mm(10.0, 10.0, 10.0), p.turn, 2.0, gold(), p.bone, 8)
+            }
+        }
+    }
+    // The skirt can lift past the bottom lame. Turn its edge inwards
+    // over a dark lining so the open waist never shows through.
+    p.shell(mut s, 24, [(973.0, 0.0, 0.0), (968.0, 211.0, 171.0), (975.0, 237.0, 190.0)], dark(), cast.STEEL)
+    front_plate(mut s, Plate { bone: hinge, ..p })
+}
+fn front_plate(mut s: cast.Sculpt, p: Plate) {
+    for sign in [-1.0f32, 1.0] {
+        let path = [tasset(sign, 0.0), tasset(sign, 0.5), tasset(sign, 1.0)]
+        p.trim(mut s, path, math.Vec3.Z)
+    }
+    s.sheet(cast.STEEL, 10, 4, false, 0.012) { u, v => p.point(tasset(2.0 * u - 1.0, v), steel()) }
+    p.trim(mut s, [tasset(i.to_f32() / 5.0 - 1.0, 0.0) for i in 0..=10u32], math.Vec3.Z)
+    let seam = [tasset(i.to_f32() / 5.0 - 1.0, 0.58).add(v3(0.0, 0.0, -1.0)) for i in 0..=10u32]
+    p.edge(mut s, seam, math.Vec3.Z, 4.0, steel().scale(0.64))
+}
+fn tasset(x: f32, t: f32) -> math.Vec3 {
+    let y = 874.0 + 51.0 * x.abs()
+    v3(x * (118.0 - 25.0 * t), anim.lerp(y, 1117.0, t), -231.0 + 24.0 * x * x + 70.0 * t)
+}

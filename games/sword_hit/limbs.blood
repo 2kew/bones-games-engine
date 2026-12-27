@@ -1,0 +1,121 @@
+namespace sword_hit
+
+fn sleeve(mut s: cast.Sculpt, a: Plate, f: Plate, sign: f32) {
+    a.iron(mut s, [(-239.0, 58.0, 63.0), (-176.0, 68.0, 73.0), (-123.0, 71.0, 75.0), (8.0, 76.0, 79.0)])
+    a.roll(mut s, -237.0, 60.0, 64.0)
+    a.iron(mut s, [(-131.0, 92.0, 104.0), (-120.0, 94.0, 106.0), (-116.0, 90.0, 102.0), (-104.0, 91.0, 101.0), (-46.0, 97.0, 99.0), (2.0, 74.0, 75.0)])
+    a.roll(mut s, -130.0, 93.0, 104.0)
+    s.tube(cast.STEEL, 20, 6) { u, v =>
+        let (x, z) = std.f32.sin_cos(u * std.f32.TAU)
+        let r = (v * 1.5708).cos()
+        let h = (v * 1.5708).sin()
+        let y = -56.0 + 166.0 * h + (26.0 * x * x + 7.0 * x * sign) * (1.0 - h)
+        a.point(v3(121.0 * r * x, y, -140.0 * r * z), steel().scale(0.72 + 0.28 * anim.smooth(0.0, 0.24, v)))
+    }
+    a.rim(mut s, 20, 121.0, 140.0, 8.0) { x, _z => -56.0 + 26.0 * x * x + 7.0 * x * sign }
+    // A pair of brass pins just above the lower shoulder roll.
+    for z in [-1.0f32, 1.0] {
+        let at = a.point(v3(sign * 63.0, -109.0, z * 76.0), gold()).p
+        s.lump(cast.STEEL, at, mm(9.0, 9.0, 9.0), a.turn, 2.0, gold(), a.bone, 6)
+    }
+    let brim: Vec<math.Vec3> = []
+    for i in 0..=14u32 {
+        let (z, y) = std.f32.sin_cos(i.to_f32() * std.f32.PI / 14.0 - 1.5707963)
+        let h = 0.93 * y
+        let x = 0.37 / (1.0 - h * h).sqrt()
+        let up = -56.0 + 166.0 * h + (26.0 * x * x - 7.0 * x) * (1.0 - h)
+        brim.push(v3(-sign * 44.8, up + 2.0 * y, 132.0 * z))
+    }
+    a.trim(mut s, brim, math.Vec3.X)
+    a.shell(mut s, 12, [(-317.0, 49.0, 50.0), (-272.0, 54.0, 55.0), (-210.0, 53.0, 54.0)], dark(), cast.WOOL)
+    f.shell(mut s, 12, [(-83.0, 46.0, 46.0), (0.0, 51.0, 54.0), (26.0, 44.0, 44.0)], dark(), cast.WOOL)
+    f.iron(mut s, [(-258.0, 44.0, 50.0), (-203.0, 49.0, 54.0), (-130.0, 63.0, 69.0), (-89.0, 67.0, 74.0)])
+    f.iron(mut s, [(-102.0, 69.0, 76.0), (-92.0, 70.0, 75.0), (-89.0, 66.0, 71.0), (-73.0, 67.0, 70.0), (-33.0, 60.0, 61.0)])
+    f.roll(mut s, -254.0, 45.0, 50.0)
+    f.roll(mut s, -101.0, 69.0, 76.0)
+    f.roll(mut s, -35.0, 61.0, 62.0)
+    let turn = f.turn.mul(math.Quat.from_rotation_y(-sign * 1.5707963))
+    cop(mut s, Plate { turn, ..f }, 0.80)
+}
+/// A folded shield. The wings sweep back around the sides of the joint.
+fn shield(x: f32, y: f32, size: f32) -> math.Vec3 {
+    let h = y.abs()
+    let across = (x * 1.47).sin() * (87.0 - 4.0 * h)
+    let up = y * (88.0 - 50.0 * x.abs().pow(1.25))
+    let nose = (127.0 - 34.0 * h - 8.0 * x.abs()) * (x * 1.47).cos() + 5.0
+    v3(across, up, -nose).scale(size)
+}
+fn cop(mut s: cast.Sculpt, p: Plate, size: f32) {
+    let n: u32 = 10
+    // A narrow bevel along the fold keeps a crisp horizontal highlight.
+    s.sheet(cast.STEEL, n, 4, false, 0.010) { u, v =>
+        let y = [-1.0f32, -0.045, 0.0, 0.045, 1.0][(v * 4.0).round().to_u64()]
+        p.point(shield(2.0 * u - 1.0, y, size), steel())
+    }
+    for sign in [-1.0f32, 1.0] {
+        let path = [shield(2.0 * i.to_f32() / n.to_f32() - 1.0, sign, size) for i in 0..=n]
+        p.trim(mut s, path, math.Vec3.Y)
+        p.trim(mut s, [shield(sign, t, size) for t in [-1.0f32, 0.0, 1.0]], math.Vec3.X)
+    }
+}
+fn shin(mut s: cast.Sculpt, p: Plate) {
+    p.shell(mut s, 12, [(70.0, 39.0, 46.0), (220.0, 37.0, 42.0), (468.0, 55.0, 60.0), (544.0, 62.0, 65.0), (595.0, 52.0, 54.0)], dark(), cast.WOOL)
+    p.iron(mut s, [(432.0, 73.0, 80.0), (482.0, 73.0, 82.0), (526.0, 70.0, 76.0)])
+    p.iron(mut s, [(169.0, 47.0, 52.0), (205.0, 44.0, 49.0), (268.0, 50.0, 59.0), (357.0, 71.0, 80.0), (410.0, 80.0, 87.0), (469.0, 75.0, 81.0)])
+    p.roll(mut s, 169.0, 47.0, 52.0)
+    p.rim(mut s, 16, 78.0, 87.0, 7.0) { x, z => 473.0 - 44.0 * (1.0 - x.abs()) * z.max(0.0) }
+    // A rounded inner plate under the wings closes the cup when the
+    // thigh rotates away from it in a deep bend.
+    p.shell(mut s, 18, [(506.0, 64.0, 70.0), (537.0, 78.0, 89.0), (566.0, 78.0, 91.0),
+        (592.0, 68.0, 76.0), (610.0, 49.0, 55.0), (617.0, 0.0, 0.0)], steel().scale(0.72), cast.STEEL)
+    cop(mut s, Plate { at: p.at.add(mm(0.0, 557.0, -6.0)), ..p }, 1.0)
+}
+fn boot(mut s: cast.Sculpt, p: Plate, toe: cast.Bones) {
+    // Toe to heel. Each section gives half width and the heights of
+    // the tread and welt. The heel drops almost straight below the arch.
+    let sole = [(-223.0f32, 0.0f32, 2.0f32, 25.0f32), (-212.0, 46.0, 1.0, 25.0),
+        (-186.0, 68.0, 0.0, 25.0), (-141.0, 77.0, 0.0, 25.0), (-91.0, 76.0, 0.0, 26.0),
+        (-61.0, 73.0, 3.0, 28.0), (-31.0, 69.0, 14.0, 35.0), (-7.0, 67.0, 21.0, 39.0),
+        (6.0, 67.0, 21.0, 40.0), (8.0, 67.0, 1.0, 40.0), (50.0, 61.0, 0.0, 37.0),
+        (72.0, 48.0, 1.0, 35.0), (84.0, 27.0, 2.0, 32.0), (87.0, 0.0, 3.0, 31.0)]
+    // The toe bends at the first seam. Give the two parts separate
+    // rings at the hinge so each plate follows just one joint.
+    for front in [true, false] {
+        let part = Plate { bone: if front { toe } else { p.bone }, ..p }
+        let rows = if front { 3u32 } else { 10 }
+        s.tube(cast.LEATHER, 12, rows) { u, v =>
+            let (z, w, low, high) = sole[(if front { 0u64 } else { 3 }) + (v * rows.to_f32()).round().to_u64()]
+            let k = ((u - 0.5).abs() * 12.0).round().to_u64()
+            let x = [0.0f32, 0.94, 0.98, 1.0, 1.01, 0.95, 0.0][k] * (if u > 0.5 { -w } else { w })
+            let y = [low, low, low + 3.0, high - 5.0, high - 2.0, high, high][k]
+            let shade = [0.48f32, 0.49, 0.72, 1.05, 1.55, 1.35, 0.88][k]
+            part.point(v3(x, y, z), v3(0.082, 0.052, 0.041).scale(shade))
+        }
+    }
+    // The edge of each lame catches light just before the next one begins.
+    let rows = [(-218.0f32, 10.0f32, 32.0f32), (-208.0, 45.0, 56.0), (-179.0, 65.0, 69.0),
+        (-137.0, 69.0, 77.0), (-135.0, 73.0, 81.0), (-91.0, 68.0, 92.0), (-89.0, 72.0, 96.0),
+        (-47.0, 64.0, 111.0), (-45.0, 68.0, 115.0), (14.0, 62.0, 118.0), (62.0, 49.0, 100.0), (80.0, 20.0, 70.0)]
+    for front in [true, false] {
+        let part = Plate { bone: if front { toe } else { p.bone }, ..p }
+        let count = if front { 3u32 } else { 8 }
+        s.tube(cast.STEEL, 16, count) { u, v =>
+            let (x, y) = std.f32.sin_cos(u * std.f32.TAU)
+            let k = (if front { 0u64 } else { 3 }) + (v * count.to_f32()).round().to_u64()
+            let (z, w, h) = rows[k]
+            let seam = k == 3 || k == 5 || k == 7
+            part.point(v3(x * w, 24.0 + y.max(-0.10) * (h - 24.0) + 15.0 * (1.0 - (z / 55.0).abs()).max(0.0) * (1.0 - y.max(0.0)), z), steel().scale(if seam { 0.68 } else { 1.0 }))
+        }
+    }
+    for i in [4u64, 6, 8] {
+        let (z, w, h) = rows[i]
+        let path: Vec<math.Vec3> = []
+        for k in 0..=10u32 {
+            let (y, x) = std.f32.sin_cos(k.to_f32() * 0.31415926)
+            path.push(v3(x * (w + 1.0), 25.0 + y * (h - 23.0), z))
+        }
+        p.edge(mut s, path, math.Vec3.Z, 2.3, steel().scale(0.81))
+    }
+    p.iron(mut s, [(61.0, 52.0, 59.0), (97.0, 57.0, 62.0), (118.0, 55.0, 61.0)])
+    p.roll(mut s, 118.0, 56.0, 63.0)
+}

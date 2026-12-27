@@ -1,0 +1,428 @@
+namespace sword_hit
+
+test "each plate stays on one joint and the blade meets all six plates" {
+    let d = practice()?
+    let c = d.foe.cast
+    assert c.models.len() == 1 && c.triangles(0) <= 25000
+    let bytes = 0u64
+    for level in 0..c.models.len() {
+        let model = c.models[level]
+        assert model.meshes.len() <= 4
+        for m in model.meshes {
+            if m.material == cast.WOOL { assert !m.firm }
+            bytes += 4 * (m.pos.len() + m.nrm.len() + m.uv.len() + m.color.len() + m.joints.len() + m.weights.len() + m.loose.len() + m.idx.len())
+        }
+        for t in model.textures { bytes += t.pixels.len() }
+        let bones: Vec<str> = []
+        for piece in c.pieces[level] {
+            if c.parts[piece.line.to_u64()] != "harness" || piece.mat == cast.WOOL { continue }
+            for m in c.models[level].meshes {
+                if m.material != piece.mat { continue }
+                let start = piece.first.to_u64()
+                let joint = m.joints[m.idx[start].to_u64() * 4]
+                let name = c.rig.names[c.rig.skin[joint.to_u64()].to_u64()]
+                if !bones.contains(name) { bones.push(name.clone()) }
+                for k in start..start + piece.count.to_u64() {
+                    let i = m.idx[k].to_u64() * 4
+                    assert m.joints[i] == joint && m.weights[i] == 1.0
+                }
+            }
+        }
+        for name in ["chest", "head", "hips", "apron", "arm_l", "arm_r", "fore_l", "fore_r", "thigh_l", "thigh_r", "shin_l", "shin_r", "foot_l", "foot_r", "toe_l", "toe_r"] { assert bones.contains(name) }
+        for side in ["l", "r"] {
+            for name in ["hand", "thumb", "thumb_tip", "index", "fingers", "ring", "pinky"] { assert bones.contains("${name}_$side") }
+        }
+    }
+    assert bytes < 2300000
+    let places = [Place.Chest, Place.Shoulder, Place.Ribs, Place.Helmet, Place.Hip, Place.Thigh]
+    let f = Feel { places: "around", react: 1.0, ..bare_cut() }
+    for tick in 1..=63u32 {
+        let hit = d.tick(tick % INTERVAL == 1, math.Vec2.ZERO, f)?
+        if !hit { continue }
+        let saved = d.hit.clone()
+        for place in places {
+            d.hit.place = place
+            d.hit.plate = d.mark.mark(place).on(d.foe.cast, d.stance.skin)
+            // As in tick, lower the guard for a shoulder hit and raise
+            // it for the low targets before drawing that pose.
+            d.move_guard(f)
+            check_places(d, f)
+        }
+        d.hit = saved
+        d.move_guard(f)
+    }
+    assert d.health == 0
+}
+
+// Check contact after fitting the cut and drawing the guard. The hit
+// frame itself is a cut, so it has no previous pose to interpolate.
+test "fitted attacks land on all six plates of the plumed knight" {
+    let first = practice()?
+    let c = first.foe.cast
+    let seen: Vec<Place> = []
+    for mode in ["around", "high_low"] {
+        let fast = Feel { places: mode.clone(), swings: "fit", react: 1.0, squash: 0.064, ..bare_cut() }
+        for f in [Feel { places: mode.clone() }, fast] {
+            let d = first.clone()
+            for tick in 1..=146u32 {
+                let hit = d.tick(tick <= 58 && tick % 19 == 1, math.Vec2.ZERO, f)?
+                let frame = d.expose(f, 0.5)
+
+                if hit {
+                    if !seen.contains(d.hit.place) { seen.push(d.hit.place) }
+                    let mark = d.mark.mark(d.hit.place)
+                    let m = c.models[0].meshes[mark.mesh]
+                    let joint = m.joints[mark.vertex * 4].to_u64()
+                    let p = frame.knight[joint].transform_point3(m.at(mark.vertex))
+                    let plate = frame.foe.point(p.mul(v3(frame.size.x, frame.size.y, frame.size.x)))
+                    let tip = d.mark.sword(frame).transform_point3(v3(0.0, 0.960, 0.0))
+                    assert tip.distance(plate) < 0.01
+                }
+            }
+            assert d.health == 0
+        }
+    }
+    assert seen.len() == 6
+}
+
+test "the ready guard leaves all six plates open" {
+    let d = practice()?
+    let r = d.foe.cast.rig
+    let f = Feel {}
+    for tick in 0..160u32 {
+        let _ = d.tick(false, math.Vec2.ZERO, f)?
+        if tick < 18 { continue }
+        let p = d.picture(f)
+        let wrist = joint_at(r, p.knight, "hand_r")
+        let point = p.foe.inverse().point(p.blade.point(v3(0.0, 0.96, 0.0)))
+        let grip = p.foe.inverse().point(p.blade.p)
+        assert wrist.x > 0.29 && grip.x > 0.24 && point.x > 0.28
+        assert point.y > 1.57 && point.y < 1.79 && point.z < -0.77
+        assert point.y - grip.y > 0.665 && point.y - grip.y < 0.80
+        let lead = joint_at(r, p.knight, "foot_l")
+        let rear = joint_at(r, p.knight, "foot_r")
+        assert lead.z < rear.z - 0.25 && lead.x < rear.x - 0.25
+        for place in [Place.Chest, Place.Shoulder, Place.Ribs, Place.Helmet, Place.Hip, Place.Thigh] {
+            let plate = d.mark.mark(place).on(d.foe.cast, p.knight)
+            assert grip.x - plate.x > 0.17 && wrist.x - plate.x > 0.21
+        }
+    }
+}
+
+test "the glove stays closed on the grip until release and the blade comes to rest" {
+    let first = practice()?
+    let d = first.clone()
+    let r = first.foe.cast.rig
+    let origin = first.picture(Feel {}).blade
+    let held: Vec<math.Vec3> = []
+    let line: Vec<Picture> = []
+    let down = anim.Xf {}
+    for run in 0..2u32 {
+        d.moment(first)
+        for tick in 1..=146u32 {
+            let _ = d.tick(tick <= 56 && tick % 18 == 1, math.Vec2.ZERO, Feel {})?
+            for t in [0.5f32, 1.0] {
+                let p = d.expose(Feel {}, t)
+                let weapon = p.blade
+                if run == 0 { line.push(p.clone()) }
+                else {
+                    let then = line[(tick.to_u64() - 1) * 2 + (if t < 1.0 { 0u64 } else { 1 })]
+                    assert weapon.p.distance(then.blade.p) == 0.0
+                    for axis in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] {
+                        assert weapon.q.mul_vec3(axis).distance(then.blade.q.mul_vec3(axis)) == 0.0
+                        for j in 0..p.knight.len() {
+                            assert p.knight[j].transform_point3(axis).distance(then.knight[j].transform_point3(axis)) == 0.0
+                        }
+                    }
+                }
+                if d.health > 0 || d.hit.moved <= 4 {
+                    let local = rigid(p.knight[d.stance.wrist]).inverse()
+                    for i in 0..5u64 {
+                        let at = local.point(joint_at(r, p.knight, "${DIGITS[i][2]}_r"))
+                        if held.len() == i { held.push(at) }
+                        assert held[i].distance(at) < 0.001
+                    }
+                    let mid = rigid(p.knight[d.stance.wrist]).mul(d.stance.socket)
+                    assert p.foe.point(mid.p.mul(v3(p.size.x, p.size.y, p.size.x))).distance(weapon.p) < 0.001
+                }
+                if d.health == 0 && d.hit.moved > 56 {
+                    if tick == 126 && t < 1.0 { down = weapon }
+                    if tick >= 126 { assert weapon.p.distance(down.p) < 0.0001 }
+                    assert weapon.p.y >= 0.013 && weapon.p.y < 0.018
+                    assert weapon.q.mul_vec3(math.Vec3.Y).y.abs() < 0.001
+                    assert weapon.q.mul_vec3(math.Vec3.X).y.abs() < 0.001
+                }
+            }
+        }
+        assert d.health == 0 && d.stance.loose.is_some()
+        d.return_foe(first)
+        assert d.stance.loose.is_none() && d.stance.walk == 1.0
+        d.moment(first)
+        assert d.picture(Feel {}).blade.p.distance(origin.p) == 0.0
+    }
+}
+
+test "either blow of a queued pair finds the steel on and between ticks" {
+    let first = practice()?
+    let c = first.foe.cast
+    for place in [Place.Chest, Place.Shoulder, Place.Ribs, Place.Helmet, Place.Hip, Place.Thigh] {
+        let prev = match place {
+            .Chest => Place.Hip
+            .Shoulder => Place.Chest
+            .Ribs => Place.Shoulder
+            .Helmet => Place.Ribs
+            .Hip => Place.Helmet
+            .Thigh => Place.Shoulder
+        }
+        for feel in [Feel {}, Feel { react: 1.0, windup_ms: 150.0, recovery_ms: 300.0, hitstop_ms: 0.0, stagger_ms: 0.0 }] {
+            let f = feel.clone()
+            if place is .Thigh { f.places = "high_low" }
+            let d = first.clone()
+            for tick in 1..=34u32 {
+                if tick == 1 || tick == 19 { d.order.last = .Some(prev) }
+                let hit = d.tick(tick == 1 || tick == 6, math.Vec2.ZERO, f)?
+                if !hit && d.hit.moved > 0 { continue }
+                assert d.hit.place == place
+                let mark = d.mark.mark(place)
+                let m = c.models[0].meshes[mark.mesh]
+                let joint = match place {
+                    .Chest => "chest"
+                    .Shoulder => "arm_l"
+                    .Ribs => "chest"
+                    .Helmet => "head"
+                    .Hip => "hips"
+                    .Thigh => "thigh_l"
+                }
+                assert m.material == cast.STEEL && m.joints[mark.vertex * 4].to_u64() == skin_index(c.rig, joint)
+                for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                    let p = d.expose(f, t)
+                    if hit && t == 1.0 { clear_cut(c, p, d.mark.sword(p)) }
+                    let local = p.knight[m.joints[mark.vertex * 4].to_u64()].transform_point3(m.at(mark.vertex))
+                    let plate = p.foe.point(local.mul(v3(p.size.x, p.size.y, p.size.x)))
+                    assert d.mark.sword(p).transform_point3(v3(0.0, 0.960, 0.0)).distance(plate) < 0.01
+                }
+            }
+            assert d.health == 2
+        }
+    }
+}
+
+test "the heel and toe clear the floor through the return, approach, turn and recoil" {
+    let first = practice()?
+    let d = first.clone()
+    let c = first.foe.cast
+    let r = c.rig
+    let boots: Vec<(u64, math.Vec3)> = []
+    for name in ["toe_l", "foot_l", "toe_r", "foot_r"] {
+        let j = skin_index(r, name)
+        let count = boots.len()
+        for m in c.models[0].meshes {
+            for i in 0..m.vertex_count() {
+                if m.joints[4 * i].to_u64() == j { boots.push((j, m.at(i))) }
+            }
+        }
+        assert boots.len() > count
+    }
+    let f = Feel { react: 1.0, knockback: 0.24 }
+    d.return_foe(first)
+    for tick in 0..220u32 {
+        let go = if tick >= 60 && tick < 110 { sideways(d) } else { math.Vec2.ZERO }
+        let _ = d.tick(tick == 69 || tick == 138, go, f)?
+        for t in [0.5f32, 1.0] {
+            let p = d.expose(f, t)
+            let low = 1.0f32
+            for (j, v) in boots { low = low.min(p.foe.p.y + p.size.y * p.knight[j].transform_point3(v).y) }
+            assert low >= -0.015
+            if tick < 12 { assert low < 0.03 }
+        }
+    }
+    assert d.health == 2
+}
+
+test "the hem follows both legs on a walk and the middle pleats and front plate settle on the lap" {
+    let first = practice()?
+    let d = first.clone()
+    let r = first.foe.cast.rig
+    let c = d.cloth
+    let stride = [0.0f32, 0.0]
+    let (opened, spread) = (0.0f32, 0.0f32)
+    for tick in 1..=210u32 {
+        if d.fallen >= 84 { d.return_foe(first) }
+        let _ = d.tick(tick <= 56 && tick % 18 == 1, math.Vec2.ZERO, Feel {})?
+        let p = d.expose(Feel {}, 0.5)
+        let lap = p.knight[c.hip].transform_vector3(math.Vec3.Y)
+        let plate = p.knight[c.flap].transform_vector3(math.Vec3.Y)
+        if d.health == 0 { opened = opened.max(lap.distance(plate)) }
+        for i in 0..2u64 {
+            let edge = r.world[r.skin[c.hem[i]].to_u64()].p
+            let hem = p.knight[c.hem[i]].transform_point3(edge)
+            let leg = p.knight[c.thigh[i]].transform_point3(edge)
+            if tick >= 151 {
+                stride[i] = stride[i].max(hem.distance(p.knight[c.hip].transform_point3(edge)))
+                assert hem.distance(leg) < 0.095
+            }
+            if d.health == 0 { spread = spread.max(hem.distance(p.knight[c.drop[i]].transform_point3(edge))) }
+        }
+    }
+    assert opened > 1.0 && spread > 0.10
+    assert stride[0] > 0.05 && stride[1] > 0.05
+}
+
+// Look down the player's blade. A triangle covers its axis when the
+// origin lies within the projection of its three corners on XZ.
+fn clear_cut(c: cast.Cast, p: Picture, sword: math.Mat4) {
+    let along = rigid(sword).inverse()
+    let scale = v3(p.size.x, p.size.y, p.size.x)
+    for m in c.models[0].meshes {
+        let v: Vec<math.Vec3> = []
+        for i in 0..m.vertex_count() {
+            let point = math.Vec3.ZERO
+            for j in 4*i..4*i+4 {
+                if m.weights[j] == 0.0 { continue }
+                let at = p.knight[m.joints[j].to_u64()].transform_point3(m.at(i))
+                point = point.add(at.scale(m.weights[j]))
+            }
+            v.push(along.point(p.foe.point(point.mul(scale))))
+        }
+        for i in 0..m.triangle_count() {
+            let a = v[m.idx[i*3].to_u64()]
+            let b = v[m.idx[i*3+1].to_u64()]
+            let e = v[m.idx[i*3+2].to_u64()]
+            if m.material == cast.WOOL {
+                // Intersect each cloth edge with the broad plane of the
+                // blade. Test both cutting edges, including the tapered tip.
+                for (lo, hi) in [(a, b), (b, e), (e, a)] {
+                    if lo.z * hi.z > 0.0 || lo.z == hi.z { continue }
+                    let q = lo.mix(hi, lo.z / (lo.z - hi.z))
+                    if q.y < 0.058 || q.y > 0.960 { continue }
+                    let half = (0.026 - 0.01125 * (q.y - 0.058)).min(0.0004 + 0.32 * (0.960 - q.y))
+                    assert q.x.abs() > half
+                }
+            }
+            let u = b.x * e.z - b.z * e.x
+            let w = e.x * a.z - e.z * a.x
+            let h = a.x * b.z - a.z * b.x
+            let area = u + w + h
+            if area.abs() < 0.000000001 || u * area < 0.0 || w * area < 0.0 || h * area < 0.0 { continue }
+            let y = (u * a.y + w * b.y + h * e.y) / area
+            assert y < 0.0 || y > 0.959
+        }
+    }
+    // The other weapon fits in this envelope, including the crossguard.
+    let guard = rigid(p.guard_blade()).inverse()
+    for k in 0..=96u32 {
+        let point = guard.point(sword.transform_point3(v3(0.0, k.to_f32() * 0.01, 0.0)))
+        if point.y < -0.21 || point.y > 0.97 { continue }
+        let reach = if point.y > 0.025 && point.y < 0.095 { 0.12f32 } else { 0.035 }
+        assert point.x.abs() > reach || point.z.abs() > 0.03
+    }
+}
+
+// Measure both ends of each boot on the paving, including the drawing offset.
+test "turns, pushes and the last step into guard leave one boot planted" {
+    let first = practice()?
+    let r = first.foe.cast.rig
+    for (speed, push) in [(-1.0f32, 0.0f32), (-0.35, 0.0), (0.35, 0.0), (1.0, 0.0), (0.0, 0.0), (0.0, 0.16), (0.0, 0.58)] {
+        let d = first.clone()
+        if speed == 0.0 && push == 0.0 { d.return_foe(first) }
+        let f = Feel { knockback: push }
+        let last = [math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO]
+        let travel = [0.0f32, 0.0, 0.0, 0.0]
+        let down = [false, false]
+        let turns = if speed.abs() == 0.35 { 275u32 } else { 98 }
+        for tick in 0..turns + 40 {
+            let way = d.way()
+            let go = v3(-way.z, 0.0, way.x).scale(if tick < turns { speed } else { 0.0 })
+            let stick = math.Vec2.new(go.dot(v3(0.94337, 0.0, 0.33174)), go.dot(v3(0.33174, 0.0, -0.94337)))
+            let _ = d.tick(tick == 20 && push > 0.0, stick, f)?
+            let p = d.picture(f)
+            let left = joint_at(r, p.knight, "foot_l")
+            let right = joint_at(r, p.knight, "foot_r")
+            assert left.x < right.x
+            for i in 0..2u64 {
+                let side = ["l", "r"][i]
+                let heel = joint_at(r, p.knight, "foot_$side")
+                let toe = joint_at(r, p.knight, "toe_$side")
+                let knee = joint_at(r, p.knight, "shin_$side")
+                let thigh = joint_at(r, p.knight, "thigh_$side")
+                assert knee.z < (heel.z + thigh.z) * 0.5 + 0.005
+                let planted = heel.y < 0.092 && toe.y < 0.032
+                for j in 0..2u64 {
+                    let k = i * 2 + j
+                    let at = p.foe.point(if j == 0 { heel } else { toe })
+                    if down[i] && planted {
+                        let step = at.distance(last[k])
+                        travel[k] += step
+                        assert step < 0.01 && travel[k] < 0.03
+                    } else { travel[k] = 0.0 }
+                    last[k] = at
+                }
+                down[i] = planted
+            }
+            assert down[0] || down[1]
+        }
+        assert down[0] && down[1]
+    }
+}
+
+test "the point comes up from a low walk and falls beside the knight" {
+    let first = practice()?
+    let d = first.clone()
+    d.return_foe(first)
+    for tick in 1..=222u32 {
+        let _ = d.tick(tick >= 80 && tick <= 138 && (tick - 80) % 19 == 0, math.Vec2.ZERO, Feel {})?
+        let p = d.picture(Feel {})
+        let axis = p.blade.q.mul_vec3(math.Vec3.Y)
+        if tick < 42 { assert axis.y > 0.04 && axis.y < 0.40 }
+        if d.health > 0 || d.hit.moved < 10 { continue }
+        let grip = p.foe.inverse().point(p.blade.p)
+        if d.hit.moved > 52 {
+            assert grip.x > 0.70 && grip.x < 1.25
+            assert p.foe.inverse().point(p.blade.point(v3(0.0, 0.96, 0.0))).x < grip.x - 0.35
+        }
+        for name in ["foot_l", "foot_r", "shin_l", "shin_r", "thigh_l", "thigh_r", "hips", "chest", "head"] {
+            let a = p.foe.point(joint_at(d.foe.cast.rig, p.knight, name))
+            let b = p.hero.point(joint_at(d.hero.actor.cast.rig, p.player, name))
+            for q in [a, b] {
+                let local = p.blade.inverse().point(q)
+                assert local.distance(v3(0.0, local.y.clamp(-0.19, 0.96), 0.0)) > 0.14
+            }
+        }
+    }
+    assert d.health == 0
+}
+
+test "each finger touches the leather then opens for the drop" {
+    let d = practice()?
+    let c = d.foe.cast.clone()
+    for tick in 1..=90u32 {
+        let _ = d.tick(tick <= 56 && tick % 18 == 1, math.Vec2.ZERO, Feel {})?
+        let released = d.health == 0 && d.hit.moved == DROP
+        if tick != 1 && !released { continue }
+        let p = d.picture(Feel {})
+        let glove = p.blade.inverse().mul(p.foe)
+        for digit in 0..5u64 {
+            let name = DIGITS[digit][if digit == 0 { 1u64 } else { 2 }]
+            let j = skin_index(c.rig, "${name}_r")
+            let gap = 1.0f32
+            let hand = glove.to_mat4().mul(p.knight[j])
+            // Nearest point on each edge in the grip's oval cross-section.
+            for m in c.models[0].meshes {
+                for k in 0..m.idx.len() {
+                    let i = m.idx[k].to_u64()
+                    if m.joints[i * 4].to_u64() != j { continue }
+                    let next = m.idx[k / 3 * 3 + (k + 1) % 3].to_u64()
+                    let unit = v3(1.0 / 0.0165, 0.0, 1.0 / 0.014)
+                    let a = hand.transform_point3(m.at(i)).mul(unit)
+                    let edge = hand.transform_point3(m.at(next)).mul(unit).sub(a)
+                    let t = (-a.dot(edge) / edge.length_sq().max(0.00000001)).clamp(0.0, 1.0)
+                    gap = gap.min((a.add(edge.scale(t)).length() - 1.0) * 0.015)
+                }
+            }
+            if released { assert gap > 0.008 }
+            else { assert gap >= 0.0 && gap < 0.004 }
+        }
+        if released { break }
+    }
+    assert d.stance.loose.is_some()
+}

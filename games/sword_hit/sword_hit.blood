@@ -1,0 +1,183 @@
+/// Sword practice. Space, left click or pad A to swing. R or pad Y to start again.
+namespace sword_hit
+
+pub struct Game {
+    pub k: kit.Kit
+    pub feel: Feel
+    session: Session
+    level: kit.Level
+    side: bool
+    first: Duel, fight: Duel
+    spare: Option<u32> = .None
+    blows: Blows = Blows {}
+    spark: u32
+    clicked: bool = false
+}
+
+pub fn init() -> Game needs { rhi.Host, plat.Plat } fails { cast.Bad } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Sword Hit", assets: "games/sword_hit/assets", theme: "Midnight", letters: "carved"
+        mouse_look: false, touch_controls: false
+    })
+    k.bind("strike", "Strike", app.KEY_SPACE, kit.PAD_A)
+    k.bind("reset", "Back to the start", app.KEY_R, kit.PAD_Y)
+    k.settings.shakes = true
+    k.ready()
+    teach(mut k)
+    let level = kit.Level.open(k, "world")
+    let player = cast.make("fighter", cast.Options { height: 1.78, colours: [("cloak", v3(0.025, 0.18, 0.25))] })?
+    let foe = opponent()?
+    let a = cast.Actor.on(player, [])
+    let b = cast.Actor.new(mut k.batch, move foe)
+    let first = duel(move a, move b)?
+    let body = first.mark.body(first.hero.actor.cast)
+    first.hero.actor.models.push(k.batch.add(body))
+    let fight = first.clone()
+    let spark = k.batch.add_mesh(geo.box(math.Vec3.ONE), geo.Material { emissive: v3(8.0, 1.9, 0.08), casts: false })
+    let feel = Feel.read(app.env("BONES_FEEL") ?? "")
+    k.start()
+    let session = Session.open(feel)
+    Game { k, level, first, fight, spark, feel, session, side: app.env("BONES_SIDE") == .Some("1") }
+}
+
+/// Restore the two actors, including their cloth, hand poses and walk phases.
+/// Keep the live dials, the UI clock and the already loaded models.
+pub fn Game.moment(mut g: Game) {
+    g.fight.moment(g.first)
+    g.blows = Blows {}
+    g.clicked = false
+}
+fn Game.step(mut g: Game) needs { plat.Plat } {
+    if g.k.actions.pressed("reset") { g.moment(); return }
+    if g.fight.fallen >= 84 {
+        g.fight.return_foe(g.first)
+    }
+    let attack = g.clicked || g.k.actions.pressed("strike")
+    g.clicked = false
+    let hit = g.fight.tick(attack, g.k.move_stick(), g.feel) catch { cast.Bad { why } => { app.log(why); return } }
+    if g.fight.winding && g.fight.elapsed == 1 { g.blows.swing(mut g.k, g.feel.windup_ms, g.feel.volume) }
+    if g.fight.health == 0 && g.fight.hit.moved == 48 { g.blows.fall(mut g.k, g.feel.volume) }
+    if hit {
+        if g.feel.rumble > 0.0 { g.k.shake("hit", g.feel.rumble) }
+        g.blows.hit(mut g.k, g.feel.sound, g.feel.volume)
+    }
+}
+
+fn Duel.view(d: Duel, f: Feel) -> seq.View {
+    let middle = d.here.add(d.there).scale(0.5).add(v3(0.0, 1.03, 0.0))
+    let kick = d.hit.kick(f)
+    let target = middle.add(v3(0.94, 0.29, 0.33).scale(kick))
+    let back = (d.here.sub(d.there).length() - 1.5).max(0.0) * 0.40 + 1.0
+    seq.View.look(target.add(v3(-1.6, 1.28, 4.55).scale(back)), target, 0.69 * (1.0 - d.hit.zoom(f)))
+}
+fn Duel.draw(d: Duel, mut k: kit.Kit, f: Feel, player: u32, spark: u32, picture: Picture) {
+    let h = d.hit
+    k.batch.push_skinned(player, picture.hero.to_mat4(), picture.player)
+    let size = picture.size
+    let pose = picture.foe.to_mat4().mul(math.Mat4.from_scale(v3(size.x, size.y, size.x)))
+    k.batch.push_skinned(d.foe.models[0], pose, picture.knight)
+    if picture.flash > 0.0 {
+        let pos = if h.varied { picture.touch } else { picture.foe.p.add(v3(-0.15, 1.28, 0.38)) }
+        k.light(gfx.Light { pos, range: 0.95, color: math.Vec3.ONE.scale(13.0 * picture.flash), shadow: false })
+    }
+    // The same golden-angle fan every time. The count can change mid-flight.
+    let touch = picture.touch
+    for i in 0..h.flecks(f) {
+        let angle = i.to_f32() * 2.39996
+        let t = (picture.age + 1.0) / 16.0
+        let reach = (0.55 + (i % 7).to_f32() * 0.09) * (0.12 + t)
+        let p = touch.add(v3(angle.cos() * reach, angle.sin() * reach - 0.8 * t * t, 0.04 + (i % 3).to_f32() * 0.06))
+        let m = math.Mat4.from_translation(p).mul(math.Mat4.from_rotation_z(angle))
+        k.batch.push(spark, m.mul(math.Mat4.from_scale(v3(0.085, 0.014, 0.014).scale(1.0 - t * 0.9))))
+    }
+}
+// Keep the knight visible beside the open panel on a wide screen.
+fn Game.panel_width(g: Game) -> f32 {
+    if !g.session.files.on || !g.session.panel.open { return 0.0 }
+    let (w, h) = (g.k.app.w.to_f32(), g.k.app.h.to_f32())
+    if w < h * 1.3 { 0.0 } else { (h * 0.57).min(w * 0.40) }
+}
+fn Game.hud(mut g: Game) {
+    let (w, h) = (g.k.app.w.to_f32() - g.panel_width(), g.k.app.h.to_f32())
+    let s = (h / 720.0).min(w / 720.0)
+    let c = g.k.ui.canvas
+    let ink = ui.rgba(0x131d23, 0.84)
+    let text = ui.TextStyle { size: 17.0 * s, color: ui.rgb(0xfff1d5), align: .Center }
+    c.rect(ui.rect(w * 0.5 - 108.0 * s, 28.0 * s, 216.0 * s, 18.0 * s), ui.Paint { fill: ink, radius: 3.0 * s })
+    for i in 0..g.fight.health {
+        c.rect(ui.rect(w * 0.5 + (i.to_f32() * 52.0 - 102.0) * s, 33.0 * s, 48.0 * s, 8.0 * s), ui.Paint { fill: ui.rgb(0xf97850) })
+    }
+    let keys = if g.k.ui.pad { "A   Strike          Y   Reset" } else { "Click or Space   Strike          R   Reset" }
+    c.rect(ui.rect(w * 0.5 - 190.0 * s, h - 64.0 * s, 380.0 * s, 38.0 * s), ui.Paint { fill: ink, radius: 5.0 * s })
+    c.text(keys, 0.0, h - 55.0 * s, text, w)
+    let warning = if g.session.refused { "Answer refused. Open the panel to try again." } else { g.session.files.round_error.clone() }
+    if warning.is_empty() && g.session.reload {
+        warning = g.session.panel.draft_hint()
+    }
+    if !warning.is_empty() {
+        c.rect(ui.rect(0.0, h - 106.0 * s, w, 36.0 * s), ui.Paint { fill: ink })
+        c.text(warning, 0.0, h - 98.0 * s, text, w)
+    }
+    g.k.ui.canvas = c
+}
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    let .Some(raw) = g.k.read_controls() else { return }
+    let pad = raw
+    let round = g.session.rules.round_id.clone()
+    let filtered = g.session.files.on && g.compare(mut pad)
+    if round != g.session.rules.round_id { g.fight.cut_picture() }
+    g.k.use_controls(move pad)
+    g.play_frame()
+    if filtered {
+        std.mem.swap(mut g.k.app.input, mut g.session.panel.game)
+        std.mem.swap(mut g.k.pad, mut g.session.panel.pad)
+    }
+}
+fn Game.play_frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    g.k.pads_page()
+    if g.level.follow(mut g.k) || g.k.starting() { g.moment() }
+    let sword = g.level.model("sword.glb")
+    if g.level.ready && !(g.session.files.on && g.session.panel.replay) {
+        if g.k.playing() && g.k.clicked() { g.clicked = true }
+        while g.k.tick() { g.step() }
+    }
+    let picture = g.fight.expose(g.feel, g.k.ease())
+    g.k.view = picture.camera
+    if g.side {
+        let focus = picture.middle.add(v3(0.0, 1.10, 0.0))
+        g.k.view = seq.View.look(focus.add(v3(0.0, 0.0, 4.15)), focus, 0.69)
+    }
+    let width = g.panel_width()
+    if width > 0.0 {
+        let v = g.k.view
+        let shift = width / g.k.app.h.to_f32() * v.focus * (v.fov * 0.5).tan()
+        g.k.view.eye = v.eye.add(v.right().scale(shift))
+    }
+    g.k.agent.player(g.fight.here, seq.yaw_of(g.k.view.forward()))
+    g.k.agent.probe("health", g.fight.health.to_f32())
+    g.k.agent.probe("since_hit", g.fight.hit.age.to_f32())
+    g.k.agent.goal("hit", g.fight.health < HEALTH)
+    g.k.agent.goal("fall", g.fight.health == 0)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    if g.level.ready {
+        let player = g.fight.hero.actor.models[0]
+        if sword is .Some(id) {
+            g.k.batch.push(id, g.fight.mark.sword(picture))
+            g.k.batch.push(id, picture.guard_blade())
+        } else {
+            // The log has named the missing file. Fight on with the sword he came with.
+            if g.spare.is_none() { g.spare = .Some(g.k.batch.add(g.first.hero.actor.cast.models[0].clone())) }
+            player = g.spare ?? player
+        }
+        g.fight.draw(mut g.k, g.feel, player, g.spark, picture)
+    }
+    if g.k.playing() || g.k.aside {
+        g.hud()
+        if g.session.files.on {
+            g.k.speak()
+            g.session.panel.draw(mut g.k.ui.canvas, g.session.rules)
+        }
+    }
+    g.k.show()
+}

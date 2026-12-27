@@ -1,0 +1,129 @@
+namespace sword_hit
+
+test "approach and release share the step across ticks, even while walking" {
+    let first = practice()?
+    let (contact, release) = (0.0f32, 0.0f32)
+    for place in [Place.Chest, Place.Shoulder, Place.Ribs, Place.Helmet, Place.Hip, Place.Thigh] {
+        for sweep in [false, true] { for near in [false, true] { for walk in [false, true] {
+            let d = first.clone()
+            let f = Feel { places: if place is .Thigh { "high_low" } else { "around" },
+                squash: 0.16, lunge: 0.06, windup_ms: 233.0, hitstop_ms: if walk { 300.0 } else { 100.0 }, ..bare_cut() }
+            d.order.last = match place {
+                .Chest => .None
+                .Shoulder => .Some(.Chest)
+                .Ribs => .Some(.Shoulder)
+                .Helmet => .Some(.Ribs)
+                .Hip => .Some(.Helmet)
+                .Thigh => .Some(.Shoulder)
+            }
+            if sweep { d.elapsed = 24 }
+            let wind = ticks(f.windup_ms)
+            d.there.x = d.here.x + (if near { 1.22 } else { 1.49 + 0.025 * wind.to_f32() })
+            d.foe.walker.at = d.there
+            let last = d.picture(f).hero.p
+            for i in 1..(wind + ticks(f.hitstop_ms) + RELEASE + 15) {
+                let stick = if !walk { math.Vec2.ZERO } else if i <= wind { math.Vec2.new(1.0, 0.0) } else { math.Vec2.new(0.0, 1.0) }
+                let hit = d.tick(i == 1, stick, f)?
+                assert hit == (i == wind)
+                let p = d.picture(f)
+                let step = last.distance(p.hero.p)
+                if hit {
+                    assert d.hit.place == place && d.sweep == sweep
+                    contact = contact.max(step)
+                } else if d.hit.moved == 0 { assert step < 0.0001 }
+                if d.hit.moved == 1 && !walk { assert step < 0.07 }
+                if !d.winding && d.hit.moved > 0 { release = release.max(step) }
+                if d.hit.moved == 0 {
+                    assert p.hero.point(p.player[d.mark.joint].transform_point3(d.mark.tip)).distance(p.touch) < 0.01
+                }
+                last = p.hero.p
+            }
+        } } }
+    }
+    assert contact < 0.06 && release < 0.121
+}
+
+test "a staggered knight stays planted when the player circles" {
+    let d = practice()?
+    let f = Feel { knockback: 0.58, hitstop_ms: 100.0, stagger_ms: 400.0, ..bare_cut() }
+    let r = d.foe.cast.rig
+    let j = r.find("foot_l").to_u64()
+    let index = r.skin.len()
+    for i in 0..r.skin.len() { if r.skin[i].to_u64() == j { index = i } }
+    assert index < r.skin.len()
+    let last = math.Vec3.ZERO
+    let ticks_seen = 0u32
+    for i in 1..47u32 {
+        let stick = if i < 10 { math.Vec2.ZERO } else { math.Vec2.new(0.0, 1.0) }
+        let _ = d.tick(i == 1, stick, f)?
+        let p = d.picture(f)
+        let foot = p.foe.point(p.knight[index].transform_point3(r.world[j].p))
+        if d.hit.stunned(f) {
+            ticks_seen += 1
+            assert foot.distance(last) < 0.0001
+        }
+        last = foot
+    }
+    assert ticks_seen == 24
+}
+
+test "the full push shows before any return" {
+    let first = practice()?
+    assert rest_ticks() == 48
+    for hold in [0.0f32, 100.0, 300.0] { for push in [0.13f32, 0.58, 0.65] {
+        let d = first.clone()
+        let f = Feel { knockback: push, hitstop_ms: hold, stagger_ms: 400.0, ..bare_cut() }
+        let (start, last) = (math.Vec3.ZERO, math.Vec3.ZERO)
+        let far = 0.0f32
+        for i in 1..59u32 {
+            let hit = d.tick(i == 1, math.Vec2.ZERO, f)?
+            let p = d.picture(f)
+            if hit { start = p.foe.p }
+            if d.hit.age <= rest_ticks() {
+                far = far.max(p.foe.p.sub(start).dot(d.hit.way))
+            }
+            if d.hit.age == 48 { assert (p.foe.p.x - start.x - push).abs() < 0.001 }
+            if d.hit.age == 49 { assert p.foe.p.x < last.x }
+            last = p.foe.p
+        }
+        assert far >= push * 0.9
+    } }
+}
+
+test "in between pictures follow the bodies camera and sparks but never straddle a cut" {
+    let first = practice()?
+    let d = first.clone()
+    let f = Feel { hitstop_ms: 100.0, sparks: 12.0, kick: 0.12, knockback: 0.25, ..bare_cut() }
+    for i in 1..22u32 {
+        let hit = d.tick(i == 1, math.Vec2.ZERO, f)?
+        let end = d.picture(f)
+        let mid = d.expose(f, 0.5)
+        if hit {
+            assert d.was is .None && mid.age == end.age
+            assert mid.hero.p.distance(end.hero.p) == 0.0
+        }
+        if i == 11 {
+            assert mid.age == 1.5
+            assert mid.camera.eye.distance(end.camera.eye) > 0.001
+        }
+        if i == 16 || i == 18 {
+            assert mid.age == end.age - 0.5
+            let .Some(old) = d.was else { assert false; return }
+            assert mid.foe.p.distance(old.foe.p.mix(end.foe.p, 0.5)) < 0.0001
+            assert mid.hero.p.distance(old.hero.p.mix(end.hero.p, 0.5)) < 0.0001
+            assert mid.player[d.mark.joint].transform_point3(d.mark.tip).distance(end.player[d.mark.joint].transform_point3(d.mark.tip)) > 0.01
+        }
+    }
+    d.moment(first)
+    assert d.was is .None
+    let _ = d.tick(false, math.Vec2.ZERO, f)?
+    let _ = d.tick(false, math.Vec2.ZERO, f)?
+    assert d.was.is_some()
+    d.return_foe(first)
+    assert d.was is .None
+    let _ = d.tick(false, math.Vec2.ZERO, f)?
+    assert d.was is .None
+    let _ = d.tick(false, math.Vec2.ZERO, f)?
+    d.cut_picture()
+    assert d.was is .None
+}

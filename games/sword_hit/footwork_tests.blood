@@ -1,0 +1,121 @@
+namespace sword_hit
+
+fn circle(d: Duel, speed: f32) -> math.Vec2 {
+    let way = d.way()
+    let go = v3(-way.z, 0.0, way.x).scale(speed)
+    math.Vec2.new(go.dot(v3(0.94337, 0.0, 0.33174)), go.dot(v3(0.33174, 0.0, -0.94337)))
+}
+
+test "a second blow while circling does not pull the boots round with the body" {
+    let first = practice()?
+    let r = first.foe.cast.rig
+    for speed in [-1.0f32, 1.0] { for f in [Feel {}, Feel { stagger_ms: 240.0 }] {
+        let d = first.clone()
+        let last = [math.Vec3.ZERO, math.Vec3.ZERO]
+        let down = [false, false]
+        let air = [0u32, 0u32]
+        for tick in 0..90u32 {
+            let stick = circle(d, speed)
+            let _ = d.tick(tick % 19 == 1, stick, f)?
+            if d.health == 0 { break }
+            let p = d.picture(f)
+            let planted = false
+            for i in 0..2u64 {
+                let side = ["l", "r"][i]
+                let foot = joint_at(r, p.knight, "foot_$side")
+                let at = p.foe.point(foot.mul(v3(p.size.x, p.size.y, p.size.x)))
+                let off = at.sub(d.stance.feet.soles[i].p)
+                assert v3(off.x, 0.0, off.z).length() < 0.05
+                let on_floor = foot.y < 0.092 && joint_at(r, p.knight, "toe_$side").y < 0.032
+                // Allow for compression on the hit, and for a longer
+                // movement in mid-stride. The pause freezes both feet.
+                if tick > 0 { assert at.distance(last[i]) < (if on_floor && down[i] { 0.05 } else { 0.10 }) }
+                if on_floor { planted = true; air[i] = 0 }
+                else if d.hit.moved > 0 { air[i] += 1 }
+                assert air[i] < 9
+                down[i] = on_floor
+                last[i] = at
+            }
+            assert planted
+        }
+    } }
+}
+
+test "both boots land ahead of the hips on the walk in" {
+    let first = practice()?
+    let d = first.clone()
+    d.return_foe(first)
+    let r = d.foe.cast.rig
+    let steps = [0u32, 0u32]
+    let last = 2u64
+    let down = [true, true]
+    for tick in 0..52u32 {
+        let _ = d.tick(false, math.Vec2.ZERO, Feel {})?
+        let p = d.picture(Feel {})
+        let hips = joint_at(r, p.knight, "hips")
+        for i in 0..2u64 {
+            let side = ["l", "r"][i]
+            let foot = joint_at(r, p.knight, "foot_$side")
+            let landed = foot.y < 0.092
+            if landed && !down[i] {
+                assert i != last && hips.z - foot.z > 0.15
+                last = i
+                steps[i] += 1
+            }
+            down[i] = landed
+        }
+    }
+    assert steps[0] >= 2 && steps[1] >= 2
+}
+
+test "short turns in opposite directions leave room between the boots" {
+    let first = practice()?
+    for period in [6u32, 13, 25] {
+        let d = first.clone()
+        for tick in 0..200u32 {
+            let stick = circle(d, if tick / period % 2 == 0 { 1.0 } else { -1.0 })
+            let _ = d.tick(false, stick, Feel {})?
+            let p = d.picture(Feel {})
+            let left = joint_at(d.foe.cast.rig, p.knight, "foot_l")
+            let right = joint_at(d.foe.cast.rig, p.knight, "foot_r")
+            assert right.x - left.x >= 0.10
+        }
+    }
+}
+
+test "a push at the edge stops the boots with the body" {
+    let first = practice()?
+    for push in [0.12f32, 0.58] {
+        let d = first.clone()
+        d.here = v3(3.08, 0.0, 0.0)
+        d.there = v3(4.44, 0.0, 0.0)
+        let f = Feel { knockback: push, react: 0.85, stagger_ms: 240.0 }
+        for tick in 0..45u32 {
+            let _ = d.tick(tick == 9, math.Vec2.ZERO, f)?
+            if !d.hit.stunned(f) { continue }
+            let p = d.picture(f)
+            for i in 0..2u64 {
+                let side = ["l", "r"][i]
+                let foot = joint_at(d.foe.cast.rig, p.knight, "foot_$side")
+                let target = ready_foot(i, 0.0).p
+                assert v3(foot.x, 0.0, foot.z).distance(target) < 0.01
+            }
+        }
+        assert d.health == 3 && d.there.x == 4.45
+    }
+}
+
+test "after a quarter turn the fallen point lies outwards" {
+    let first = practice()?
+    for speed in [-1.0f32, 1.0] {
+        let d = first.clone()
+        for tick in 1..=214u32 {
+            let stick = if tick <= 48 { circle(d, speed) } else { math.Vec2.ZERO }
+            let _ = d.tick(tick >= 96 && tick <= 153 && (tick - 96) % 19 == 0, stick, Feel {})?
+        }
+        let p = d.picture(Feel {})
+        let tip = p.blade.point(v3(0.0, 0.96, 0.0))
+        assert d.health == 0 && tip.y < 0.02
+        assert p.foe.inverse().point(tip).x > p.foe.inverse().point(p.blade.p).x + 0.30
+    }
+}

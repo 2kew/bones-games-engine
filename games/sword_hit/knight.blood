@@ -1,0 +1,136 @@
+/// Armour in the body's bind pose, in millimetres before cast scales the whole figure.
+namespace sword_hit
+
+const SUIT: str = """
+    body height=1.86 heads=7.3 crown=0.80 legs=1.13 chest=1.12 limbs=1.10 hands=1.14 feet=1.12 neck=0.9
+    gait tempo=1.06 weight=1.6 width=1.30 swing=0.72 bounce=0.80 sway=0.9 lean=-4 open=9 toes=5 grip=0.55
+    harness
+"""
+fn opponent() -> cast.Cast fails { cast.Bad } {
+    let o = cast.Options { words: [cast.Word { part: "harness", group: "gear", says: "Plate armour.", keys: "" }] }
+    // The whole arena fits within one view. Finish after the first suit.
+    let job = cast.from_text_with("plumed knight", SUIT, o) { j, s, l => suit(mut j, mut s, l)? }?
+    while job.level == 0 { let _ = job.step_with() { j, s, l => suit(mut j, mut s, l)? }? }
+    let c = job.finish()?
+    c.models.truncate(1)
+    c.pieces.truncate(1)
+    for model in mut c.models {
+        // The hem gathers by different amounts across and along the leg.
+        // Use its full matrices, including the non-uniform scale.
+        for mesh in mut model.meshes { if mesh.material == cast.WOOL { mesh.firm = false } }
+        let metal = model.materials[cast.STEEL.to_u64()]
+        metal.metal = 0.89
+        metal.rough *= 1.11
+        if metal.normal_tex >= 0 {
+            // Keep the built-in polishing strokes. Vary their roughness
+            // across the plate without adding a second set of maps.
+            let map = model.textures[metal.orm_tex.to_u64()].clone()
+            for i in 0..map.pixels.len() / 4 {
+                let k = i * 4 + 1
+                let value = map.pixels[k].to_f32()
+                map.pixels[k] = (201.0 + 2.1 * (value - 201.0)).clamp(0.0, 255.0).to_u32().to_u8()
+            }
+            model.textures = [model.textures[metal.normal_tex.to_u64()].clone(), move map]
+            metal.normal_tex = 0
+            metal.orm_tex = 1
+        }
+        model.materials[cast.STEEL.to_u64()] = metal
+        model.materials[cast.WOOL.to_u64()] = geo.Material { albedo: math.Vec3.ONE, rough: 0.94 }
+        model.materials[cast.LEATHER.to_u64()] = geo.Material { albedo: math.Vec3.ONE, rough: 0.78 }
+    }
+    c
+}
+
+fn steel() -> math.Vec3 { v3(0.335, 0.376, 0.465) }
+fn gold() -> math.Vec3 { v3(1.0, 0.58, 0.18) }
+fn dark() -> math.Vec3 { v3(0.012, 0.017, 0.029) }
+fn red() -> math.Vec3 { v3(0.39, 0.025, 0.031) }
+fn mm(x: f32, y: f32, z: f32) -> math.Vec3 { v3(x, y, z).scale(0.001) }
+
+@derive(Copy) struct Plate {
+    bone: cast.Bones
+    at: math.Vec3 = math.Vec3.ZERO
+    turn: math.Quat = math.Quat.IDENTITY
+}
+fn Plate.point(p: Plate, q: math.Vec3, c: math.Vec3) -> cast.Pt {
+    cast.Pt { p: p.at.add(anim.rot(p.turn, q.scale(0.001))), c, b: p.bone }
+}
+/// A profile from foot to crown. Each row gives height, half width, half depth.
+fn Plate.shell(p: Plate, mut s: cast.Sculpt, n: u32, rows: [(f32, f32, f32)], c: math.Vec3, mat: u32) {
+    s.tube(mat, n, rows.len().to_u32() - 1) { u, v =>
+        let i = (v * (rows.len() - 1).to_f32()).round().to_u64()
+        let (y, w, d) = rows[i]
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        let shade = if mat == cast.STEEL { 1.0 - 0.24 * anim.smooth(0.56, 1.0, v) } else { 1.0 }
+        p.point(v3(w * sn, y, -d * cs), c.scale(shade))
+    }
+}
+fn Plate.iron(p: Plate, mut s: cast.Sculpt, rows: [(f32, f32, f32)]) { p.shell(mut s, 14, rows, steel(), cast.STEEL) }
+fn Plate.roll(p: Plate, mut s: cast.Sculpt, y: f32, w: f32, d: f32) {
+    s.torus(cast.STEEL, 14, 4) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        let (sy, cy) = std.f32.sin_cos(v * std.f32.TAU)
+        p.point(v3(sn * (w + 6.0 * cy), y + 7.0 * sy, -cs * (d + 6.0 * cy)), gold())
+    }
+}
+fn suit(mut j: cast.Job, mut s: cast.Sculpt, l: cast.Line) -> bool fails { cast.Bad } {
+    if l.part != "harness" { return false }
+    if j.planning {
+        let top = j.body.head_at()
+        let _ = j.joint("plume1", "head", top.add(mm(0.0, 300.0, 60.0)))?
+        let _ = j.joint("plume2", "plume1", top.add(mm(0.0, 218.0, 164.0)))?
+        let _ = j.joint("plume3", "plume2", top.add(mm(0.0, 52.0, 214.0)))?
+        j.spring("plume1", 0.045, anim.SpringDesc { hertz: 3.6, damping: 0.62, gravity: 1.8, bend: 13.0 })
+        let _ = j.joint("apron", "hips", mm(0.0, 1117.0, -161.0))?
+        let _ = j.joint("fold_l", "hips", mm(-94.0, 697.0, -220.0))?
+        let _ = j.joint("fold_r", "hips", mm(94.0, 697.0, -220.0))?
+        let _ = j.joint("hem_l", "hips", mm(-94.0, 697.0, 0.0))?
+        let _ = j.joint("hem_r", "hips", mm(94.0, 697.0, 0.0))?
+        return true
+    }
+    let fine = s.fine
+    s.fine = 1.0
+    skirt(mut s, j.bone("hips")?, j.bone("hem_l")?, j.bone("hem_r")?, j.bone("fold_l")?, j.bone("fold_r")?)
+    breast(mut s, Plate { bone: j.bone("chest")? })
+    waist(mut s, Plate { bone: j.bone("hips")? }, j.bone("apron")?)
+    let helm = Plate { bone: j.bone("head")?, at: j.body.head_at() }
+    helmet(mut s, helm)
+    plume(mut s, helm, j.bone("plume1")?, j.bone("plume2")?, j.bone("plume3")?)
+    for i in 0..2u64 {
+        let side = ["l", "r"][i]
+        let sign = if i == 0 { -1.0f32 } else { 1.0 }
+        let arm = Plate { bone: j.bone("arm_$side")?, at: j.body.shoulder(i), turn: math.Quat.from_rotation_z(sign * 0.698132) }
+        let fore = Plate { bone: j.bone("fore_$side")?, at: arm.at.add(anim.rot(arm.turn, mm(0.0, -285.0, 0.0))), ..arm }
+        sleeve(mut s, arm, fore, sign)
+        let hand = Plate { bone: j.bone("hand_$side")?, at: j.body.wrist(i), ..arm }
+        gauntlet(j, mut s, hand, side, sign)?
+        let leg = Plate { bone: j.bone("thigh_$side")?, at: v3(sign * j.body.leg_x(), 0.0, 0.0) }
+        leg.iron(mut s, [(550.0, 0.0, 0.0), (560.0, 38.0, 37.0), (577.0, 57.0, 56.0), (624.0, 71.0, 74.0), (688.0, 73.0, 75.0), (772.0, 64.0, 65.0)])
+        shin(mut s, Plate { bone: j.bone("shin_$side")?, ..leg })
+        boot(mut s, Plate { bone: j.bone("foot_$side")?, ..leg }, j.bone("toe_$side")?)
+    }
+    s.fine = fine
+    true
+}
+/// Sweep a rolled edge along a cut. Guide is perpendicular to the run.
+fn Plate.edge(p: Plate, mut s: cast.Sculpt, path: [math.Vec3], guide: math.Vec3, r: f32, color: math.Vec3) {
+    let end = path.len() - 1
+    s.tube(cast.STEEL, 5, end.to_u32()) { u, v =>
+        let k = (v * end.to_f32()).round().to_u64()
+        let along = path[std.num.min(k + 1, end)].sub(path[if k == 0 { 0 } else { k - 1 }]).normalize_or_zero()
+        let x = along.cross(guide).normalize_or_zero()
+        let z = x.cross(along)
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        p.point(path[k].add(x.scale(sn * r)).add(z.scale(cs * r)), color)
+    }
+}
+fn Plate.trim(p: Plate, mut s: cast.Sculpt, path: [math.Vec3], guide: math.Vec3) {
+    p.edge(mut s, path, guide, 6.8, gold())
+}
+fn Plate.rim(p: Plate, mut s: cast.Sculpt, n: u32, w: f32, d: f32, r: f32, height: |f32, f32| -> f32 from {}) {
+    s.torus(cast.STEEL, n, 5) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        let (sy, cy) = std.f32.sin_cos(v * std.f32.TAU)
+        p.point(v3(sn * (w + r * cy), height(sn, cs) + r * sy, -cs * (d + r * cy)), gold())
+    }
+}

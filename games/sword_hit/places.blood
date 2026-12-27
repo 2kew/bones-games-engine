@@ -1,0 +1,128 @@
+namespace sword_hit
+
+@derive(Copy, Eq) enum Place { Chest, Shoulder, Ribs, Helmet, Hip, Thigh }
+
+// Look ahead without drawing another number. Only a landed blow advances
+// this stream. The next knight inherits it, Replay restores the seed.
+@derive(Copy) struct Order {
+    last: Option<Place> = .None
+    dice: logic.Rng
+}
+fn Order.next(o: Order, mode: str) -> Place {
+    if mode == "around" {
+        return match o.last {
+            .Some(.Chest) => .Shoulder
+            .Some(.Shoulder) => .Ribs
+            .Some(.Ribs) => .Helmet
+            .Some(.Helmet) => .Hip
+            _ => .Chest
+        }
+    }
+    if mode == "high_low" {
+        return match o.last {
+            .Some(.Helmet) => .Hip
+            .Some(.Hip) => .Shoulder
+            .Some(.Shoulder) => .Thigh
+            _ => .Helmet
+        }
+    }
+    if mode == "any" {
+        let dice = o.dice
+        let n = dice.below(if o.last is .None { 6 } else { 5 })
+        for p in [Place.Chest, Place.Shoulder, Place.Ribs, Place.Helmet, Place.Hip, Place.Thigh] {
+            if o.last is .Some(prev) && prev == p { continue }
+            if n == 0 { return p }
+            n -= 1
+        }
+    }
+    .Chest
+}
+fn Order.land(mut o: Order, mode: str) -> Place {
+    let p = o.next(mode)
+    if mode == "any" { let _ = o.dice.bits() }
+    o.last = .Some(p)
+    p
+}
+
+@derive(Copy) struct Guard { low: f32 = 0.0, weight: f32 = 0.0 }
+fn Duel.move_guard(mut d: Duel, f: Feel) {
+    // The hand comes back after a miss or a blow interrupted by the next
+    // swing, and goes over from the ribs to a low guard in five ticks.
+    let held = d.hit.moved == 0
+    let place = if held { d.hit.place } else { d.order.next(f.places) }
+    // A sweep across the chest and a downward cut to the thigh both
+    // travel through the space in front of the ribs.
+    let back = place is .Ribs || (place is .Chest && d.sweep) || (place is .Thigh && !d.sweep)
+    let open = back || place is .Hip || place is .Thigh
+    let low = if back { 0.0f32 } else { 1.0 }
+    if held {
+        d.guard = Guard { low, weight: if d.hit.varied && open { 1.0 } else { 0.0 } }
+        return
+    }
+    let weight = 0.0f32
+    if d.winding && f.places != "chest" && open {
+        weight = d.near() * (d.clip / d.event()).min(1.0)
+        let step = if d.guard.weight == 0.0 { 1.0f32 } else { 0.2 }
+        d.guard.low += (low - d.guard.low).clamp(-step, step)
+    }
+    d.guard.weight = weight.clamp((d.guard.weight - 1.0 / 6.0).max(0.0), d.guard.weight + 0.26)
+}
+
+// The near gauntlet can hide the point or even catch the blade. Draw the
+// elbow back for a cut to the ribs and lift the guard for a low sweep.
+fn Duel.clear_arm(d: Duel, mut pose: [anim.Xf], mut world: [anim.Xf]) {
+    let weight = d.guard.weight
+    let r = d.foe.cast.rig
+    // Withdraw the shoulder with the elbow so the rim also clears
+    // the edge of a horizontal sweep on its way out.
+    let collar = d.stance.collar
+    let draw = math.Quat.from_rotation_y(0.50 * weight * (1.0 - d.guard.low)).mul(world[collar].q)
+    anim.turn_to(r, mut pose, mut world, collar, draw)
+    let arm = d.stance.left.arm
+    let shoulder = world[arm].p
+    let hand = world[d.stance.left.hand].p
+    let guard = v3(-0.76, -0.80, 0.08).mix(v3(-0.50, -0.11, -0.83), d.guard.low)
+    let q = math.Quat.from_rotation_arc(hand.sub(shoulder).normalize_or_zero(), guard.normalize_or_zero())
+    let turn = anim.mix_q(math.Quat.IDENTITY, q, weight).mul(world[arm].q)
+    anim.turn_to(r, mut pose, mut world, arm, turn)
+}
+
+// Recoil starts when the pause lets go. Work on a copy, so walking, falling
+// and the stagger timer carry on underneath and a new blow can interrupt it.
+fn Duel.recoil(d: Duel, f: Feel) -> Vec<math.Mat4> {
+    let h = d.hit
+    // He has straightened again by the time the next blow lands.
+    let strength = f.react * part(h.moved, 3) * (1.0 - part(h.moved, REACT_TICKS)).min(d.left * 2.0)
+    let pose = d.stance.pose.clone()
+    let world = d.stance.world.clone()
+    let r = d.foe.cast.rig
+    if strength > 0.0 && (h.place is .Hip || h.place is .Thigh) {
+        // Drop the pelvis and fold the legs, leaving both feet at their old marks.
+        let hips = d.stance.hips
+        let left = world[d.stance.legs[0].foot].p
+        let right = world[d.stance.legs[1].foot].p
+        let sink = v3(0.055, -0.12, 0.04).scale(strength)
+        pose[hips].p = pose[hips].p.add(sink)
+        anim.refresh(r, pose, mut world, hips)
+        for i in 0..2u64 {
+            let leg = d.stance.legs[i]
+            let foot = if i == 0 { left } else { right }
+            anim.reach(r, mut pose, mut world, leg.thigh, leg.shin, leg.foot, foot, v3(if i == 0 { -0.32 } else { 0.32 }, 0.0, -1.0), 1.0)
+        }
+    }
+    let (j, turn) = match h.place {
+        .Helmet => (d.stance.neck, v3(0.48, -0.10, 0.0))
+        .Shoulder => (d.stance.spine, v3(0.08, 0.42, -0.12))
+        .Ribs => (d.stance.spine, v3(-0.18, 0.12, 0.32))
+        .Hip => (d.stance.spine, v3(-0.19, -0.18, -0.17))
+        .Thigh => (d.stance.spine, v3(-0.26, 0.0, -0.10))
+        .Chest => (d.stance.spine, v3(0.23, 0.0, 0.0))
+    }
+    let q = math.Quat.from_rotation_y(turn.y * strength).mul(math.Quat.from_rotation_x(turn.x * strength))
+        .mul(math.Quat.from_rotation_z(turn.z * strength)).mul(world[j].q)
+    if strength > 0.0 { anim.turn_to(r, mut pose, mut world, j, q) }
+    if d.guard.weight > 0.0 { d.clear_arm(mut pose, mut world) }
+    let skin = d.stance.skin.clone()
+    r.palette(world, mut skin)
+    skin
+}

@@ -1,0 +1,59 @@
+namespace sword_hit
+
+@derive(Copy) struct Drape { hip: u64, flap: u64, thigh: [u64; 2], drop: [u64; 2], hem: [u64; 2] }
+fn skin_joint(r: anim.Rig, name: str) -> u64 fails { cast.Bad } {
+    for i in 0..r.skin.len() { if r.names[r.skin[i].to_u64()] == name { return i } }
+    fail cast.Bad { why: "Missing skin joint $name" }
+}
+fn Drape.new(r: anim.Rig) -> Drape fails { cast.Bad } {
+    Drape { hip: skin_joint(r, "hips")?, flap: skin_joint(r, "apron")?,
+        thigh: [skin_joint(r, "thigh_l")?, skin_joint(r, "thigh_r")?],
+        drop: [skin_joint(r, "fold_l")?, skin_joint(r, "fold_r")?],
+        hem: [skin_joint(r, "hem_l")?, skin_joint(r, "hem_r")?] }
+}
+
+// The skirt hangs from the waist. Each side of the hem swings with the
+// corresponding leg. Keep the pleats upright until the knee lifts, then
+// gather the folds over the lap and hinge the centre plate up over them.
+fn Drape.draw(d: Drape, r: anim.Rig, mut skin: [math.Mat4], guard: f32) {
+    let (hip, flap, thigh, drop, hem) = (d.hip, d.flap, d.thigh, d.drop, d.hem)
+    let waist = rigid(skin[hip])
+    let high = 0.0f32
+    let lap = 1.0f32
+    for i in 0..2u64 {
+        let leg = skin[thigh[i]]
+        let axis = leg.transform_vector3(math.Vec3.Y)
+        let local = waist.inverse().q.mul_vec3(axis)
+        let pitch = std.f32.atan2(local.z, local.y)
+        high = high.max(pitch)
+        let tilt = std.f32.atan2(axis.z, axis.y)
+        let gather = anim.smooth(0.14, 1.18, pitch).max(anim.smooth(0.9, 1.95, tilt))
+        let at = r.world[r.skin[hem[i]].to_u64()].p
+        // Allow a little swing at a standstill. At full bend the hem
+        // follows the leg and rides 46 mm higher to clear the knee cop.
+        let centre = waist.point(at).mix(leg.transform_point3(at), 0.86 + 0.14 * gather)
+        centre = centre.add(axis.scale(0.046 * anim.smooth(0.92, 1.42, pitch)))
+        // Gather the left hem with the free hand to expose the low mark.
+        if i == 0 { centre = centre.add(axis.scale(0.042 * guard)) }
+        let swing = (tilt * (0.15 + 0.85 * gather)).clamp(-0.8, 2.35)
+        let hang = math.Quat.from_rotation_x(swing)
+        lap = lap.min(anim.smooth(0.9, 1.6, swing))
+        let scale = v3(1.0 - 0.24 * gather, 1.0, 1.0 - 0.42 * gather)
+        // In a deep bend tuck the back of the hem behind the knees.
+        let fold = math.Mat4.IDENTITY
+        fold.z_axis.y = 0.05 * anim.smooth(0.76, 1.52, pitch)
+        skin[hem[i]] = math.Mat4.from_scale_rotation_translation(scale, hang, centre.sub(hang.mul_vec3(at.mul(scale)))).mul(fold)
+    }
+    let pivot = r.world[r.skin[flap].to_u64()].p
+    // Let the leg move 12 degrees under the plate before it lifts.
+    let open = (high * 1.18 - 0.25).clamp(0.0, 1.63)
+    let seated = ((open - 1.0) * 2.0).clamp(0.0, 1.0)
+    // When both thighs come up, settle the plate over the knees.
+    let back = waist.q.mul_vec3(math.Vec3.Y)
+    let settle = 0.19 + 0.17 * anim.smooth(0.68, 1.10, std.f32.atan2(back.z, back.y))
+    let angle = open - settle * lap - 0.13 * (1.0 - seated) * (open / 0.48).min(1.0)
+    skin[flap] = waist.mul(about(pivot, math.Quat.from_rotation_x(angle))).to_mat4()
+    // Spread the centre pleats along the lap instead of pulling them straight down.
+    let folds = math.Mat4.from_translation(v3(0.0, -0.054, -0.120).scale(lap))
+    for i in 0..2u64 { skin[drop[i]] = folds.mul(skin[hem[i]]) }
+}

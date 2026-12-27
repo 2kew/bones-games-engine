@@ -1,0 +1,13 @@
+/// Sword practice against one returning opponent.
+Package {
+    name: "sword_hit"
+    entry: "sword_hit.main"
+    caps: [.Scheduler]
+    deps: [
+        Dep { name: "blood_types" }
+        Dep { name: "kit", caps: [.Scheduler] }, Dep { name: "logic", caps: [.Scheduler] }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "par", caps: [.Scheduler] }
+        Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "geo" }, Dep { name: "gfx" }, Dep { name: "mixer" }, Dep { name: "seq" }, Dep { name: "ui" }
+        Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
+}

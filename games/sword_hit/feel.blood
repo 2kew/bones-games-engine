@@ -1,0 +1,158 @@
+namespace sword_hit
+
+@derive(Copy) struct Range { low: f32, high: f32 }
+fn Range.limit(r: Range, v: f32) -> f32 { v.clamp(r.low, r.high) }
+const HITSTOP_MS: Range = Range { low: 0.0, high: 300.0 }
+const KICK: Range = Range { low: 0.0, high: 0.35 }
+const KICK_MS: Range = Range { low: 33.0, high: 400.0 }
+const ZOOM: Range = Range { low: 0.0, high: 0.20 }
+const KNOCKBACK: Range = Range { low: 0.0, high: 0.65 }
+const LIFT: Range = Range { low: 0.0, high: 0.45 }
+const FLASH: Range = Range { low: 0.0, high: 1.0 }
+const SQUASH: Range = Range { low: 0.0, high: 0.22 }
+const STAGGER_MS: Range = Range { low: 0.0, high: 400.0 }
+const SPARKS: Range = Range { low: 0.0, high: 36.0 }
+const LUNGE: Range = Range { low: 0.0, high: 0.30 }
+const WINDUP_MS: Range = Range { low: 67.0, high: 300.0 }
+const RECOVERY_MS: Range = Range { low: 100.0, high: 600.0 }
+const RUMBLE: Range = Range { low: 0.0, high: 1.0 }
+const VOLUME: Range = Range { low: 0.0, high: 1.0 }
+const REACT: Range = Range { low: 0.0, high: 1.0 }
+
+fn listed(choices: [str], v: str) -> bool {
+    for choice in choices { if choice == v { return true } }
+    false
+}
+fn sounds() -> [str; 4] { ["none", HITS[0], HITS[1], HITS[2]] }
+const PLACES: [str; 4] = ["chest", "around", "high_low", "any"]
+const STYLES: [str; 2] = ["same", "fit"]
+
+/// Live dials. windup_ms moves the hit tick, knockback moves the target.
+/// The other times are in ms, distances in metres, squash and zoom are fractions.
+pub struct Feel {
+    pub hitstop_ms: f32 = 70.0, pub kick: f32 = 0.0567, pub kick_ms: f32 = 108.42
+    pub zoom: f32 = 0.0, pub knockback: f32 = 0.016, pub lift: f32 = 0.0
+    pub flash: f32 = 0.1944, pub squash: f32 = 0.064, pub stagger_ms: f32 = 100.0
+    pub sparks: f32 = 13.0, pub lunge: f32 = 0.024
+    pub windup_ms: f32 = 183.2, pub recovery_ms: f32 = 333.2
+    pub rumble: f32 = 0.22, pub sound: str = "thud", pub volume: f32 = 0.732
+    pub places: str = "around", pub swings: str = "fit", pub react: f32 = 0.0
+}
+
+/// BONES_FEEL, when given, is the starting point for comparisons too.
+fn Feel.dials(f: Feel) -> blood_types.BloodTypes {
+    let t = blood_types.BloodTypes { moment: true }
+    assert t.number("hitstop_ms", f.hitstop_ms, .Some(HITSTOP_MS.low), .Some(HITSTOP_MS.high))
+    assert t.number("kick", f.kick, .Some(KICK.low), .Some(KICK.high))
+    assert t.number("kick_ms", f.kick_ms, .Some(KICK_MS.low), .Some(KICK_MS.high))
+    assert t.number("zoom", f.zoom, .Some(ZOOM.low), .Some(ZOOM.high))
+    assert t.number("knockback", f.knockback, .Some(KNOCKBACK.low), .Some(KNOCKBACK.high))
+    assert t.number("lift", f.lift, .Some(LIFT.low), .Some(LIFT.high))
+    assert t.number("flash", f.flash, .Some(FLASH.low), .Some(FLASH.high))
+    assert t.number("squash", f.squash, .Some(SQUASH.low), .Some(SQUASH.high))
+    assert t.number("stagger_ms", f.stagger_ms, .Some(STAGGER_MS.low), .Some(STAGGER_MS.high))
+    assert t.whole("sparks", f.sparks, .Some(SPARKS.low), .Some(SPARKS.high))
+    assert t.number("lunge", f.lunge, .Some(LUNGE.low), .Some(LUNGE.high))
+    assert t.number("windup_ms", f.windup_ms, .Some(WINDUP_MS.low), .Some(WINDUP_MS.high))
+    assert t.number("recovery_ms", f.recovery_ms, .Some(RECOVERY_MS.low), .Some(RECOVERY_MS.high))
+    assert t.number("rumble", f.rumble, .Some(RUMBLE.low), .Some(RUMBLE.high))
+    assert t.choice("sound", f.sound, sounds())
+    assert t.number("volume", f.volume, .Some(VOLUME.low), .Some(VOLUME.high))
+    assert t.choice("places", f.places, PLACES)
+    assert t.choice("swings", f.swings, STYLES)
+    assert t.number("react", f.react, .Some(REACT.low), .Some(REACT.high))
+    t
+}
+
+/// A frame sees one set of readings, including any swing already in flight.
+fn Feel.current(t: blood_types.BloodTypes) -> Feel {
+    Feel {
+        hitstop_ms: t.num("hitstop_ms"), kick: t.num("kick"), kick_ms: t.num("kick_ms")
+        zoom: t.num("zoom"), knockback: t.num("knockback"), lift: t.num("lift")
+        flash: t.num("flash"), squash: t.num("squash"), stagger_ms: t.num("stagger_ms")
+        sparks: t.num("sparks"), lunge: t.num("lunge")
+        windup_ms: t.num("windup_ms"), recovery_ms: t.num("recovery_ms")
+        rumble: t.num("rumble"), sound: t.text("sound"), volume: t.num("volume")
+        places: t.text("places"), swings: t.text("swings"), react: t.num("react")
+    }
+}
+
+pub fn Feel.set(mut f: Feel, name: str, v: f32) {
+    if !v.is_finite() { return }
+    match name {
+        "hitstop_ms" => f.hitstop_ms = HITSTOP_MS.limit(v)
+        "kick" => f.kick = KICK.limit(v)
+        "kick_ms" => f.kick_ms = KICK_MS.limit(v)
+        "zoom" => f.zoom = ZOOM.limit(v)
+        "knockback" => f.knockback = KNOCKBACK.limit(v)
+        "lift" => f.lift = LIFT.limit(v)
+        "flash" => f.flash = FLASH.limit(v)
+        "squash" => f.squash = SQUASH.limit(v)
+        "stagger_ms" => f.stagger_ms = STAGGER_MS.limit(v)
+        "sparks" => f.sparks = SPARKS.limit(v).round()
+        "lunge" => f.lunge = LUNGE.limit(v)
+        "windup_ms" => f.windup_ms = WINDUP_MS.limit(v)
+        "recovery_ms" => f.recovery_ms = RECOVERY_MS.limit(v)
+        "rumble" => f.rumble = RUMBLE.limit(v)
+        "volume" => f.volume = VOLUME.limit(v)
+        "react" => f.react = REACT.limit(v)
+        _ => {}
+    }
+}
+pub fn Feel.choose(mut f: Feel, value: str) {
+    if listed(sounds(), value) { f.sound = value.clone() }
+}
+pub fn Feel.read(text: str) -> Feel {
+    let f = Feel {}
+    for item in text.split(" ") {
+        let pair = item.split("=")
+        if pair.len() == 2 {
+            if pair[0] == "sound" { f.choose(pair[1]); continue }
+            let v = pair[1]
+            if pair[0] == "places" && listed(PLACES, v) {
+                f.places = v.clone()
+                continue
+            }
+            if pair[0] == "swings" && listed(STYLES, v) { f.swings = v.clone(); continue }
+            let .Some(number) = (try std.num.parse_f64(pair[1])).ok() else { continue }
+            f.set(pair[0], number.to_f32())
+        }
+    }
+    f
+}
+fn ticks(ms: f32) -> u32 { (ms * 0.06).round().to_u32() }
+fn part(age: u32, span: u32) -> f32 { (age.to_f32() / span.to_f32()).min(1.0) }
+
+/// The HUD and controls stay live while the bodies hold their poses.
+/// Age in ticks since contact, and in ticks the bodies have actually moved.
+struct Impact {
+    place: Place = .Chest
+    varied: bool = false
+    shoulders: Shoulders = Shoulders { left: math.Vec3.ZERO, right: math.Vec3.ZERO, chest: math.Vec3.ZERO }
+    age: u32 = 100, moved: u32 = 100
+    at: math.Vec3 = math.Vec3.ZERO
+    way: math.Vec3 = math.Vec3.ZERO
+    plate: math.Vec3 = math.Vec3.ZERO
+    pose: Vec<math.Mat4> = []
+    guard: anim.Xf = anim.Xf {}, target: anim.Xf = anim.Xf {}
+}
+fn Impact.step(mut h: Impact, f: Feel) -> bool {
+    if h.age >= 100 { return false }
+    h.age += 1
+    if h.moved == 0 && h.age <= ticks(f.hitstop_ms) { return true }
+    h.moved += 1
+    false
+}
+fn Impact.kick(h: Impact, f: Feel) -> f32 {
+    let t = part(h.age, ticks(f.kick_ms))
+    f.kick * (t * 8.0).cos() * (1.0 - t) * (1.0 - t)
+}
+fn Impact.zoom(h: Impact, f: Feel) -> f32 { f.zoom * (1.0 - part(h.age, 14)) }
+fn Impact.flash(h: Impact, f: Feel) -> f32 { f.flash * (1.0 - part(h.age, 6)) }
+fn Impact.size(h: Impact, f: Feel) -> math.Vec2 { logic.squash(f.squash * (1.0 - part(h.moved, 7))) }
+fn Impact.offset(h: Impact, f: Feel) -> math.Vec3 {
+    let jump = part(h.moved, 15)
+    v3(0.0, 4.0 * jump * (1.0 - jump) * f.lift, 0.0)
+}
+fn Impact.stunned(h: Impact, f: Feel) -> bool { h.moved > PUSH && h.moved <= PUSH + ticks(f.stagger_ms) }
+fn Impact.flecks(h: Impact, f: Feel) -> u32 { if h.age < 16 { f.sparks.to_u32() } else { 0 } }

@@ -1,0 +1,5 @@
+model pine
+param h=3.8
+trunk: cylinder 0.19 h at=(0,h/2-0.1,0) sides=8 mat=walnut color=#563d30
+repeat j 4
+  leaves: cylinder 1 h*0.48 bottom=(1.38-j*0.23) top=0.02 at=(0,h*(0.43+j*0.145),0) sides=9 mat=fabric color=#214940 tint=0.65+j*0.14

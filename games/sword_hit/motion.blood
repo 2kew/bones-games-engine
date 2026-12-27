@@ -1,0 +1,410 @@
+namespace sword_hit
+
+// One sample at 60 Hz. Interpolate the two costumes about their own joints:
+// a straight mix of the matrix columns would shorten a turning sword.
+struct Picture {
+    hero: anim.Xf, foe: anim.Xf, size: math.Vec2
+    player: Vec<math.Mat4>, knight: Vec<math.Mat4>, blade: anim.Xf = anim.Xf {}
+    camera: seq.View, middle: math.Vec3
+    age: f32, flash: f32, touch: math.Vec3
+}
+fn rotation(m: math.Mat4) -> math.Quat {
+    anim.quat_of(m.transform_vector3(math.Vec3.X), m.transform_vector3(math.Vec3.Y), m.transform_vector3(math.Vec3.Z))
+}
+fn between(r: anim.Rig, was: [math.Mat4], mut now: [math.Mat4], t: f32) {
+    for j in 0..now.len() {
+        let p = r.world[r.skin[j].to_u64()].p
+        let centre = was[j].transform_point3(p).mix(now[j].transform_point3(p), t)
+        let q = anim.mix_q(rotation(was[j]), rotation(now[j]), t)
+        now[j] = math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, q, centre.sub(q.mul_vec3(p)))
+    }
+}
+fn rigid(m: math.Mat4) -> anim.Xf {
+    anim.Xf { p: m.transform_point3(math.Vec3.ZERO), q: rotation(m) }
+}
+// The sword joint belongs to the hips. Mix its grip in the right fist
+// instead, so that a rolling wrist never moves the hilt through the glove.
+fn Contact.in_hand(c: Contact, pose: [math.Mat4]) -> anim.Xf {
+    rigid(pose[c.hand]).inverse().mul(rigid(pose[c.joint])).mul(anim.Xf { p: c.grip })
+}
+fn Contact.hold(c: Contact, mut pose: [math.Mat4], from: anim.Xf, to: anim.Xf, t: f32) {
+    let grip = rigid(pose[c.hand]).mul(from.mix(to, t))
+    pose[c.joint] = grip.mul(anim.Xf { p: c.grip }.inverse()).to_mat4()
+}
+fn Duel.near(d: Duel) -> f32 {
+    1.0 - ((d.here.distance(d.there) - REACH) / 0.25).clamp(0.0, 1.0)
+}
+fn smooth(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
+
+const RECENTER: u32 = 18
+const TURN: u32 = 8
+// What a contact leaves behind: `left` is the share of it that the coming
+// blow has yet to clear away, `away` how far the attacker is drawn from his
+// walk. Both only shrink, so a blow that misses gives nothing back.
+fn Duel.settle(mut d: Duel, f: Feel, miss: bool) {
+    d.tilt = d.lean(f)
+    let before = d.drive
+    d.drive = if d.winding { smooth(d.clip / d.event()) } else { 0.0 }
+    d.missed = if miss { 0 } else { std.num.min(d.missed + 1, 100) }
+    if d.hit.moved == 0 {
+        d.left = 1.0
+        let (held, _) = d.mark.aim(d.hero.actor.cast.rig, d.hit, f)
+        d.away = held.p.sub(d.stand(f))
+        return
+    }
+    if miss {
+        d.left = 0.0
+        d.away = d.lead(f)
+        return
+    }
+    let keep = if d.drive > before { (1.0 - d.drive) / (1.0 - before) } else { 1.0 }
+    d.left *= keep
+    let since = std.num.min(d.hit.moved, d.missed)
+    if since >= RECENTER { keep = 0.0 }
+    else { keep *= (1.0 - smooth(part(since, RECENTER))) / (1.0 - smooth(part(since - 1, RECENTER))) }
+    // At full speed the player can travel 84 cm during the longest pause.
+    // Take a few more steps for that, unless the next blow is on its way.
+    let far = d.away.length()
+    if !d.winding && far * (1.0 - keep) > 0.065 { keep = 1.0 - 0.065 / far }
+    d.away = d.away.scale(keep)
+}
+fn Duel.stand(d: Duel, f: Feel) -> math.Vec3 { d.here.add(d.way().scale(d.lunge(f) - space(f))) }
+// The step that brings the point of the planned blow to its mark.
+// Do not pull a distant miss up to the target.
+fn Duel.lead(d: Duel, f: Feel) -> math.Vec3 {
+    let a = d.hero.actor
+    let plan = d.plan.clone()
+    plan.varied = f.places != "chest"
+    plan.plate = d.upcoming ?? d.mark.mark(plan.place).on(d.foe.cast, d.stance.skin)
+    plan.guard = a.at()
+    plan.target = d.foe.at()
+    plan.way = d.way()
+    let (end, _) = d.mark.aim(a.cast.rig, plan, f)
+    end.p.sub(d.stand(f)).scale(d.near())
+}
+fn Duel.attacker(d: Duel, f: Feel) -> (anim.Xf, Vec<math.Mat4>) {
+    let a = d.hero.actor
+    if d.hit.moved == 0 { return d.mark.aim(a.cast.rig, d.hit, f) }
+    let root = a.at()
+    root.p = d.stand(f).add(d.away)
+    if d.winding { root.p = root.p.add(d.lead(f).scale(d.drive)) }
+    let turn = 1.0 - d.left * (1.0 - smooth(part(d.hit.moved, RECENTER)))
+    if turn < 1.0 { root.q = anim.mix_q(d.hit.guard.q, root.q, turn) }
+    let pose = d.guide()
+    if d.hit.moved < RELEASE {
+        let held = d.hit.clone()
+        held.moved = 0
+        let (_, old) = d.mark.aim(a.cast.rig, held, f)
+        let grip = d.mark.in_hand(pose)
+        // The clip runs at full speed as soon as the pause ends. Unwind
+        // just the aiming correction, not the swing itself.
+        let t = smooth(part(d.hit.moved, RELEASE))
+        let base = d.hit.pose.clone()
+        between(a.cast.rig, old, mut base, t)
+        for i in 0..pose.len() {
+            let delta = rigid(base[i]).mul(rigid(d.hit.pose[i]).inverse())
+            pose[i] = delta.to_mat4().mul(pose[i])
+        }
+        d.mark.hold(mut pose, d.mark.in_hand(old), grip, t)
+    }
+    (root, pose)
+}
+fn Duel.mount(d: Duel, f: Feel) -> anim.Xf {
+    let h = d.hit
+    let foe = if h.moved == 0 { h.target } else { d.foe.at() }
+    if h.moved < RELEASE && h.age > h.moved {
+        foe.p = h.at.mix(d.there, part(h.moved, RELEASE))
+    }
+    // A circling player must not turn the knight on planted feet.
+    // Only the next blow brings him round earlier.
+    let wait = PUSH + ticks(f.stagger_ms)
+    let turn = if h.moved <= wait { 0.0 } else { smooth(part(h.moved - wait, TURN)) }
+    turn = 1.0 - d.left * (1.0 - turn)
+    let way = h.way.mix(d.way(), turn)
+    foe.q = anim.mix_q(h.target.q, foe.q, turn)
+    foe.p = foe.p.add(h.offset(f).scale((d.left * 2.0).min(1.0))).add(way.scale(space(f)))
+    foe
+}
+fn Duel.picture(d: Duel, f: Feel) -> Picture {
+    let h = d.hit
+    let (hero, player) = d.attacker(f)
+    let foe = d.mount(f)
+    let recoil = h.moved > 0 && h.moved < REACT_TICKS && f.react > 0.0
+    let knight = if recoil || d.guard.weight > 0.0 { d.recoil(f) } else { d.stance.skin.clone() }
+    let p = Picture { hero, player, foe, knight, size: h.size(f), camera: d.view(f), middle: d.here.add(d.there).scale(0.5),
+        age: h.age.to_f32(), flash: h.flash(f), touch: h.touch(f) }
+    p.blade = d.stance.weapon(p, h.moved.to_f32())
+    p
+}
+fn Duel.expose(d: Duel, f: Feel, t: f32) -> Picture {
+    let p = d.blend(f, t)
+    d.cloth.draw(d.foe.cast.rig, mut p.knight, d.guard.weight)
+    p
+}
+fn Duel.blend(d: Duel, f: Feel, t: f32) -> Picture {
+    let p = d.picture(f)
+    if t >= 1.0 { return p }
+    let .Some(old) = d.was else { return p }
+    if d.hit.moved > 0 {
+        p.hero = old.hero.mix(p.hero, t)
+        p.foe = old.foe.mix(p.foe, t)
+        p.size = old.size.mix(p.size, t)
+        let grip = d.mark.in_hand(p.player)
+        between(d.hero.actor.cast.rig, old.player, mut p.player, t)
+        d.mark.hold(mut p.player, d.mark.in_hand(old.player), grip, t)
+        between(d.foe.cast.rig, old.knight, mut p.knight, t)
+        p.blade = d.stance.weapon(p, d.hit.moved.to_f32() - 1.0 + t)
+    }
+    p.camera = old.camera.blend(p.camera, t)
+    p.middle = old.middle.mix(p.middle, t)
+    p.age = old.age.mix(p.age, t)
+    p.flash = old.flash.mix(p.flash, t)
+    p.touch = old.touch.mix(p.touch, t)
+    p
+}
+
+// Guard in model space. The actor underneath still walks, reels and falls.
+// Keep both palettes so the next cut can aim at the moving suit before recoil.
+// Four poses in the knight's frame. The walk and guard give positions.
+// A blow and the first part of the fall add offsets to the wrist.
+@derive(Copy) struct SwordPose { hand: math.Vec3, yaw: f32, pitch: f32 }
+fn walking_in() -> SwordPose { SwordPose { hand: v3(0.39, 0.94, -0.265), yaw: -0.20, pitch: 0.21 } }
+fn at_guard() -> SwordPose { SwordPose { hand: v3(0.405, 0.995, -0.265), yaw: -0.20, pitch: 0.86 } }
+fn struck() -> SwordPose { SwordPose { hand: v3(0.13, 0.0, 0.10), yaw: -0.50, pitch: -0.28 } }
+fn falling() -> SwordPose { SwordPose { hand: v3(0.085, 0.12, 0.08), yaw: 0.0, pitch: -0.13 } }
+
+fn joint(r: anim.Rig, name: str) -> u64 fails { cast.Bad } {
+    let i = r.find(name)
+    if i < 0 { fail cast.Bad { why: "Missing guard joint $name" } }
+    i.to_u64()
+}
+@derive(Copy) struct Leg { thigh: u64, shin: u64, foot: u64, toe: u64 }
+fn Leg.new(r: anim.Rig, side: str) -> Leg fails { cast.Bad } {
+    Leg { thigh: joint(r, "thigh_$side")?, shin: joint(r, "shin_$side")?,
+        foot: joint(r, "foot_$side")?, toe: joint(r, "toe_$side")? }
+}
+@derive(Copy) struct Arm { arm: u64, fore: u64, hand: u64 }
+fn Arm.new(r: anim.Rig, side: str) -> Arm fails { cast.Bad } {
+    Arm { arm: joint(r, "arm_$side")?, fore: joint(r, "fore_$side")?, hand: joint(r, "hand_$side")? }
+}
+
+// Keep the soles on the paving in world space. A step has fixed ends,
+// so the moving foot can land even if its target keeps turning.
+struct Footwork {
+    floor: anim.Xf = anim.Xf {}
+    soles: Vec<anim.Xf> = []
+    lifted: u64 = 0, elapsed: u32 = 0, stride: u32 = 9
+    start: anim.Xf = anim.Xf {}, end: anim.Xf = anim.Xf {}
+}
+fn ready_foot(i: u64, walk: f32) -> anim.Xf {
+    // A 36 cm lead with the rear foot turned out. Narrow the stance to walk.
+    let sign = if i == 0 { -1.0f32 } else { 1.0 }
+    let at = v3(sign * (0.165 - 0.045 * walk), 0.0, sign * 0.18 * (1.0 - walk))
+    let angle = if i == 0 { 0.04f32 } else { -0.70 + 0.58 * walk }
+    anim.Xf { p: at, q: math.Quat.from_rotation_y(angle) }
+}
+fn Footwork.follow(mut feet: Footwork, floor: anim.Xf, walk: f32, h: Impact, f: Feel) {
+    let targets = [floor.mul(ready_foot(0, walk)), floor.mul(ready_foot(1, walk))]
+    // Start afresh when a new opponent is placed in the ring.
+    if feet.soles.is_empty() || floor.p.distance(feet.floor.p) > 0.85 {
+        feet.soles = [targets[0], targets[1]]
+        feet.elapsed = 0
+        feet.floor = floor
+        return
+    }
+    // A large shove needs both feet under the new centre of gravity by
+    // the start of the stagger. Take two short steps during the six ticks.
+    let brace = h.moved > 0 && h.moved <= PUSH && f.knockback > 0.047
+    if brace {
+        let stride = PUSH / 2
+        feet.stride = stride
+        let i = if h.moved <= stride { 0u64 } else { 1 }
+        feet.elapsed = (h.moved - 1) % stride + 1
+        if feet.elapsed == 1 {
+            feet.lifted = i
+            feet.start = feet.soles[i]
+            feet.end = targets[i]
+            let land = inside_ring(h.at.add(h.way.scale(f.knockback)))
+            feet.end.p = land.add(h.way.scale(space(f))).add(floor.q.mul_vec3(ready_foot(i, walk).p))
+        }
+    } else if feet.elapsed == 0 && (!h.stunned(f) || floor.p.distance(feet.floor.p) > 0.0001) {
+        // Wait through stagger unless a new swing turns the knight.
+        // Finish a step in flight and always keep the floor up to date.
+        let left = targets[0].p.distance(feet.soles[0].p)
+        let right = targets[1].p.distance(feet.soles[1].p)
+        // Give short shifts to the knees. For a longer turn move the
+        // farther boot first and lead the moving target by half a step.
+        if left.max(right) > 0.047 {
+            // On a walk move the trailing foot, even when the leading
+            // heel is still farther from its place beneath the hips.
+            let forward = floor.q.mul_vec3(math.Vec3.NEG_Z)
+            let walking = walk > 0.5
+            feet.stride = if walking { 12 } else { 9 }
+            let move_left = if walking { feet.soles[0].p.sub(feet.soles[1].p).dot(forward) < 0.0 } else { left > right }
+            let i = if move_left { 0u64 } else { 1 }
+            feet.lifted = i
+            feet.start = feet.soles[i]
+            feet.end = targets[i]
+            let drift = targets[i].p.sub(feet.floor.mul(ready_foot(i, walk)).p)
+            let lead = drift.scale(6.0f32.min(0.14 / drift.length().max(0.001)))
+            // At walking speed the body advances 27.5 cm during the step.
+            // Lead with the heel by another 24 cm, only along the walk.
+            let pace = floor.p.sub(feet.floor.p).dot(forward).clamp(0.0, 0.025)
+            feet.end.p = feet.end.p.add(lead).add(forward.scale(15.0 * pace * walk))
+            feet.elapsed = 1
+        }
+    }
+    if feet.elapsed > 0 {
+        let stride = feet.stride
+        let t = feet.elapsed.to_f32() / stride.to_f32()
+        // Lift before swinging and put the heel down after arriving.
+        let foot = feet.start.mix(feet.end, anim.smooth(0.11, 0.89, t))
+        foot.p.y = 0.065 * (std.f32.PI * t).sin()
+        feet.soles[feet.lifted] = foot
+        feet.elapsed = if feet.elapsed >= stride { 0 } else { feet.elapsed + 1 }
+    }
+    feet.floor = floor
+}
+
+const DROP: u32 = 9
+struct Stance {
+    pose: Vec<anim.Xf> = [], world: Vec<anim.Xf> = [], skin: Vec<math.Mat4> = []
+    walk: f32 = 0.0, breath: f32 = 0.0, drag: f32 = 0.0, swing: f32 = 0.0
+    feet: Footwork = Footwork {}, legs: [Leg; 2], left: Arm, right: Arm
+    hips: u64, chest: u64, head: u64, collar: u64, spine: u64, neck: u64
+    curl: Vec<Knuckle>, wrist: u64, socket: anim.Xf, bind: anim.Xf
+    loose: Option<anim.Xf> = .None
+}
+fn Stance.new(r: anim.Rig) -> Stance fails { cast.Bad } {
+    let right = Arm.new(r, "r")?
+    let bind = anim.Xf { p: r.world[right.hand].p, q: math.Quat.from_rotation_z(0.698132) }
+    Stance { legs: [Leg.new(r, "l")?, Leg.new(r, "r")?], right, left: Arm.new(r, "l")?,
+        hips: joint(r, "hips")?, chest: joint(r, "chest")?, head: joint(r, "head")?,
+        collar: joint(r, "clavicle_l")?, spine: joint(r, "spine")?, neck: joint(r, "neck")?,
+        curl: knuckles(r, bind, right)?, wrist: skin_joint(r, "hand_r")?, bind, socket: bind.mul(handle()) }
+}
+fn Stance.step(mut s: Stance, h: Impact, pace: f32, turn: f32) {
+    // Ten ticks from a low carry to guard. One breath in just over three seconds.
+    s.walk += (pace / 1.5 - s.walk).clamp(-0.10, 0.10)
+    s.breath = (s.breath + 0.033) % std.f32.TAU
+    // Lag the turn by at most ten degrees. Swing out after the first
+    // tick of recoil and recover in time for an early second blow.
+    s.drag = (s.drag * 0.78 - turn).clamp(-0.17, 0.17)
+    let out = anim.smooth(1.0, 6.0, h.moved.to_f32()) * (1.0 - anim.smooth(6.0, 15.0, h.moved.to_f32()))
+    let force = if h.place is .Chest || h.place is .Shoulder { 1.0f32 } else { 0.68 }
+    s.swing += (force * out - s.swing).clamp(-0.18, 0.28)
+}
+fn Stance.set(mut s: Stance, a: cast.Actor, fall: u32) {
+    let r = a.cast.rig
+    let pose = a.pose.clone()
+    let w = a.world.clone()
+    let t = fall.to_f32()
+    let up = 1.0 - anim.smooth(1.0, 18.0, t)
+    let set = up * (1.0 - smooth(s.walk))
+    let air = s.breath.sin()
+    let (hips, chest, head, hand, palm) = (s.hips, s.chest, s.head, s.right.hand, s.left.hand)
+    if up > 0.0 {
+        // Lower the hips, put a little more weight on the leading leg
+        // and turn 28 degrees. Keep the chin down facing the player.
+        let shift = v3(-0.018, -0.058, -0.032 + 0.012 * air).scale(set)
+        let twist = math.Quat.from_rotation_y(-0.49 * set)
+        pose[hips].p = pose[hips].p.add(shift)
+        let angle = twist.mul(w[hips].q)
+        anim.turn_to(r, mut pose, mut w, hips, angle)
+        let upright = twist.mul(r.world[chest].q).mul(w[chest].q.conjugate())
+        let lean = math.Quat.from_rotation_x((-0.16 + 0.022 * air + 0.12 * s.swing) * set)
+            .mul(anim.mix_q(math.Quat.IDENTITY, upright, 0.68 * set))
+        let chest_turn = lean.mul(w[chest].q)
+        anim.turn_to(r, mut pose, mut w, chest, chest_turn)
+        let head_turn = twist.conjugate().mul(math.Quat.from_rotation_x(-0.17 * set)).mul(w[head].q)
+        anim.turn_to(r, mut pose, mut w, head, head_turn)
+        for i in 0..2u64 {
+            let leg = s.legs[i]
+            let boot = if s.feet.soles.is_empty() { ready_foot(i, s.walk) }
+                else { s.feet.floor.inverse().mul(s.feet.soles[i]) }
+            let goal = boot.p.add(v3(0.0, r.world[leg.foot].p.y, 0.0))
+            let pole = v3(if i == 0 { -0.48 } else { 0.48 }, 0.0, -1.0)
+            w[leg.foot].q = anim.mix_q(a.world[leg.foot].q, boot.q.mul(r.world[leg.foot].q), up)
+            anim.reach(r, mut pose, mut w, leg.thigh, leg.shin, leg.foot, a.world[leg.foot].p.mix(goal, up), pole, 1.0)
+            // Keep the sole still as the knee straightens. The reach solver
+            // stops just short of a fully extended leg.
+            let short = goal.sub(w[leg.foot].p)
+            if up == 1.0 && short.length() < 0.08 {
+                pose[leg.foot].p = w[leg.shin].inverse().point(goal)
+                anim.refresh(r, pose, mut w, leg.foot)
+            }
+            let toe = anim.mix_q(w[leg.toe].q, boot.q.mul(r.world[leg.toe].q), up)
+            anim.turn_to(r, mut pose, mut w, leg.toe, toe)
+        }
+        // Open the left palm at belt height and reach out for balance.
+        let balance = v3(-0.36 - 0.09 * s.swing, 1.17 + 0.014 * air, -0.305)
+        anim.reach(r, mut pose, mut w, s.left.arm, s.left.fore,
+            palm, balance, v3(-1.0, -0.6, 0.45), up)
+        let open = math.Quat.from_rotation_x(1.4).mul(math.Quat.from_rotation_z(1.28))
+        let palm_turn = anim.mix_q(w[palm].q, open.mul(r.world[palm].q), up)
+        anim.turn_to(r, mut pose, mut w, palm, palm_turn)
+    }
+    // Start opening the fingers four ticks before the release. Let the
+    // falling animation take the wrist back over the next eleven ticks.
+    let hold = 1.0 - anim.smooth(DROP.to_f32(), 20.0, t)
+    if hold > 0.0 {
+        let toss = ((t - DROP.to_f32()) * 0.25).clamp(0.0, 1.0)
+        let (walk, guard, hit, drop) = (walking_in(), at_guard(), struck(), falling())
+        let goal = guard.hand.mix(walk.hand, s.walk).add(hit.hand.scale(s.swing))
+            .add(drop.hand.scale(toss)).add(v3(0.0, 0.013 * air, 0.0))
+        anim.reach(r, mut pose, mut w, s.right.arm, s.right.fore,
+            hand, goal, v3(0.52, -0.54, 1.0), hold)
+        // A little lag on the turn. The tip follows the breathing of the chest.
+        let yaw = anim.lerp(guard.yaw, walk.yaw, s.walk) + s.drag - s.drag.abs() * 0.75 + hit.yaw * s.swing + drop.yaw * toss
+        let pitch = anim.lerp(guard.pitch, walk.pitch, s.walk) + hit.pitch * s.swing + drop.pitch * toss + 0.025 * air
+        // Roll the flat towards the camera, away from the forearm.
+        let q = math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(0.98))
+        let fist = anim.Xf { p: w[hand].p, q }
+        let by = fist.mul(s.bind.inverse())
+        let hand_turn = anim.mix_q(w[hand].q, by.q.mul(r.world[hand].q), hold)
+        anim.turn_to(r, mut pose, mut w, hand, hand_turn)
+        let open = anim.smooth(5.0, DROP.to_f32(), t)
+        for finger in s.curl {
+            let local = if open == 0.0 { finger.shut } else {
+                about(finger.pivot, math.Quat.from_rotation_z(open * finger.roll)).mul(finger.shut)
+            }
+            w[finger.j] = w[finger.j].mix(fist.mul(local), hold)
+            // Keep the local pose too. A later turn may refresh both hands.
+            pose[finger.j] = w[r.parent[finger.j].to_u64()].inverse().mul(w[finger.j])
+        }
+    }
+    s.pose = move pose
+    s.world = move w
+    s.skin = a.skin.clone()
+    r.palette(s.world, mut s.skin)
+}
+
+fn Stance.weapon(s: Stance, p: Picture, tick: f32) -> anim.Xf {
+    if s.loose is .Some(start) && tick >= DROP.to_f32() {
+        // Keep the blade clear of the falling arm, then let the flat skate to a stop.
+        let dt = (tick - DROP.to_f32()) / 60.0
+        let side = p.foe.q.mul_vec3(math.Vec3.X)
+        // Release downwards at 0.8 m/s. The oval grip rests 14 mm above
+        // the paving, then skids another 5 cm with constant deceleration.
+        let speed = 0.80f32
+        let land = ((speed * speed + 19.62 * (start.p.y - 0.014)).sqrt() - speed) / 9.81
+        let u = (dt / land).min(1.0)
+        let skid = ((dt - land) / 0.27).clamp(0.0, 1.0)
+        let slide = 0.05 * skid * (2.0 - skid)
+        let pos = start.p.add(side.scale(0.35 * u)).add(start.q.mul_vec3(math.Vec3.Y).scale(0.45 * u + slide))
+        // The fingers open towards the guard. Let the crossbar clear
+        // them in the first few frames before the blade turns flat.
+        let clear = 0.062 * (dt / 0.04).min(1.0) * (1.0 - u)
+        pos = pos.add(p.foe.q.mul_vec3(math.Vec3.NEG_Z).scale(clear))
+        pos.y = (start.p.y - (speed + 4.905 * dt) * dt).max(0.014)
+        // When the fighters line up in depth, lay the point outwards
+        // across the picture so it stays clear of the player's legs.
+        let across = side.dot(v3(0.94337, 0.0, 0.33174)).abs()
+        let roll = 0.80 - 1.38 * anim.smooth(0.55, 0.88, across) * anim.smooth(0.20, 0.95, u)
+        let flat = p.foe.q.mul(math.Quat.from_rotation_y(roll)).mul(math.Quat.from_rotation_x(-1.5707963))
+        return anim.Xf { p: pos, q: anim.mix_q(start.q, flat, u) }
+    }
+    let grip = rigid(p.knight[s.wrist]).mul(s.socket)
+    let scale = v3(p.size.x, p.size.y, p.size.x)
+    p.foe.mul(anim.Xf { p: grip.p.mul(scale), q: grip.q })
+}

@@ -1,0 +1,36 @@
+namespace sword_hit
+
+// Keep the fighter's weapon joint and its motion. Leave the built-in
+// sword out of the triangles uploaded for the fighter.
+fn Contact.body(c: Contact, player: cast.Cast) -> geo.Model {
+    let body = player.models[0].clone()
+    for i in 0..body.meshes.len() {
+        let mesh = body.meshes[i]
+        let kept: Vec<u32> = []
+        for n in 0..mesh.triangle_count() {
+            let j = 3 * n
+            if mesh.joints[mesh.idx[j].to_u64() * 4].to_u64() == c.joint { continue }
+            kept.push(mesh.idx[j])
+            kept.push(mesh.idx[j + 1])
+            kept.push(mesh.idx[j + 2])
+        }
+        if kept.len() < mesh.idx.len() {
+            body.meshes[i].idx = move kept
+            body.meshes[i].pieces.clear()
+        }
+    }
+    body
+}
+
+// The model starts in the right fist. Its point is 960 mm up local Y.
+fn Contact.sword(c: Contact, p: Picture) -> math.Mat4 {
+    p.hero.to_mat4().mul(p.player[c.joint]).mul(c.home.to_mat4())
+}
+
+// During a hit the entire suit squashes around its vertical axis.
+// Apply the same scale to the blade about its grip while the fist holds it.
+fn Picture.guard_blade(p: Picture) -> math.Mat4 {
+    let m = math.Mat4.from_scale(v3(p.size.x, p.size.y, p.size.x)).mul(p.blade.to_mat4())
+    m.w_axis = p.blade.p.extend(1.0)
+    m
+}

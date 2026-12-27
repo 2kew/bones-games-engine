@@ -1,0 +1,229 @@
+namespace sword_hit
+
+const PUSH: u32 = 6
+const REACT_TICKS: u32 = 20
+const RELEASE: u32 = 5
+// Give the push and even the longest stagger time to show. The same wait
+// in every take keeps a change of pause or recoil from changing reach.
+fn rest_ticks() -> u32 {
+    ticks(HITSTOP_MS.high) + std.num.max(PUSH + ticks(STAGGER_MS.high), REACT_TICKS)
+}
+const HEALTH: u32 = 4
+const INTERVAL: u32 = 18
+const REACH: f32 = 1.50
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+struct Duel {
+    hero: cast.Fighter, foe: cast.Actor
+    mark: Contact, order: Order
+    here: math.Vec3 = math.Vec3 { x: -0.68, y: 0.0, z: 0.0 }
+    there: math.Vec3 = math.Vec3 { x: 0.80, y: 0.0, z: 0.0 }
+    health: u32 = HEALTH, fallen: u32 = 0
+    wait: u32 = 0, queued: bool = false, sweep: bool = false
+    winding: bool = false, elapsed: u32 = 0, clip: f32 = 0.0
+    was: Option<Picture> = .None, snap: bool = true
+    plan: Impact = Impact {}, stick: math.Vec2 = math.Vec2.ZERO
+    upcoming: Option<math.Vec3> = .None
+    guard: Guard = Guard {}, stance: Stance, cloth: Drape
+    left: f32 = 0.0, drive: f32 = 0.0
+    away: math.Vec3 = math.Vec3.ZERO, tilt: math.Vec3 = math.Vec3.ZERO, missed: u32 = 100
+    strike: logic.Strike = logic.Strike {}
+    hit: Impact = Impact {}
+}
+fn duel(move player: cast.Actor, move foe: cast.Actor) -> Duel fails { cast.Bad } {
+    let hero = cast.Fighter.new(move player)?
+    hero.arm()
+    let mark = Contact.measure(hero.actor.cast, foe.cast)?
+    let cloth = Drape.new(foe.cast.rig)?
+    let stance = Stance.new(foe.cast.rig)?
+    let d = Duel { hero, foe, mark, cloth, stance, order: Order { dice: logic.Rng.new(47, "places") } }
+    d.hero.actor.walker.at = d.here
+    d.foe.walker.at = d.there
+    d.face()
+    // Settle both stances before the first picture, even on the first tick of a reset.
+    for i in 0..24u32 {
+        d.hero.tick(cast.Act {}, kit.TICK) { _x, _z => 0.0 }
+        d.foe.tick(cast.Act {}, kit.TICK) { _x, _z => 0.0 }
+    }
+    d.stance.set(d.foe, 0)
+    d
+}
+fn Duel.moment(mut d: Duel, first: Duel) { d = first.clone() }
+fn Duel.return_foe(mut d: Duel, first: Duel) {
+    d.cut_picture()
+    d.foe = first.foe.clone()
+    // The new feet have no planted contacts at the old starting point.
+    d.foe.walker.feet = anim.Feet {}
+    let across = d.here.add(d.way().scale(2.68))
+    d.there = if across.length() < 4.2 { across } else { d.here.sub(d.here.normalize_or_zero().scale(2.68)) }
+    d.health = HEALTH
+    d.fallen = 0
+    d.wait = 0
+    d.queued = false
+    d.elapsed = 0
+    d.hit = Impact {}
+    d.guard = Guard {}
+    d.stance = first.stance.clone()
+    d.stance.walk = 1.0
+    d.stance.set(d.foe, 0)
+    d.left = 0.0
+    d.foe.walker.at = d.there
+    d.face()
+}
+fn Duel.way(d: Duel) -> math.Vec3 { d.there.sub(d.here).normalize_or_zero() }
+fn Duel.face(mut d: Duel) {
+    d.hero.actor.walker.yaw = seq.yaw_of(d.way())
+    d.foe.walker.yaw = seq.yaw_of(d.way().scale(-1.0))
+}
+/// Positions for reach are independent of the two actors' animation and root motion.
+fn Duel.walk(mut d: Duel, stick: math.Vec2, pushed: bool) -> (cast.Act, cast.Act) {
+    let right = v3(0.94337, 0.0, 0.33174)
+    let forward = v3(0.33174, 0.0, -0.94337)
+    let v = right.scale(stick.x * 2.8).add(forward.scale(stick.y * 2.8))
+    let next = d.here.add(v.scale(kit.TICK))
+    if next.length() > 3.6 { next = next.normalize_or_zero().scale(3.6) }
+    if next.sub(d.there).length() < 1.22 { next = d.there.add(next.sub(d.there).normalize_or_zero().scale(1.22)) }
+    let actual = next.sub(d.here).scale(60.0)
+    d.here = next
+    let pace = ((d.there.sub(d.here).length() - 1.36) * 60.0).clamp(0.0, 1.5)
+    if pushed || d.hit.age <= rest_ticks() { pace = 0.0 }
+    let way = d.way()
+    d.there = d.there.sub(way.scale(pace * kit.TICK))
+    let across = v3(-way.z, 0.0, way.x)
+    (cast.Act { go: anim.Move { forward: actual.dot(way), right: actual.dot(across) } }, cast.Act { go: anim.Move { forward: pace } })
+}
+fn inside_ring(at: math.Vec3) -> math.Vec3 {
+    if at.length() > 4.45 { at.normalize_or_zero().scale(4.45) } else { at }
+}
+/// Six diminishing steps add up to the requested distance. The living walk
+/// back from there under their own power. A falling foe moves too.
+fn Duel.push(mut d: Duel, f: Feel) -> bool {
+    if d.hit.age > PUSH || d.hit.age == 0 || f.knockback == 0.0 { return false }
+    let left = PUSH + 1 - d.hit.age
+    d.there = d.there.add(d.hit.way.scale(f.knockback * left.to_f32() / ((PUSH * (PUSH + 1)) / 2).to_f32()))
+    d.there = inside_ring(d.there)
+    true
+}
+fn event_time(sweep: bool) -> f32 { if sweep { 0.361 } else { 0.341 } }
+fn Duel.event(d: Duel) -> f32 { event_time(d.sweep) }
+fn Duel.advance(mut d: Duel, attack: bool, f: Feel) fails { cast.Bad } {
+    if attack { d.queued = true }
+    if d.wait == 0 && d.queued {
+        d.sweep = !d.sweep && d.elapsed > 0 && d.elapsed < 36
+        if f.swings == "fit" {
+            let mark = d.order.next(f.places)
+            d.sweep = mark is .Ribs || mark is .Hip || mark is .Thigh
+        }
+        d.hero.play(if d.sweep { "sweep" } else { "cut" })?
+        d.winding = true
+        d.queued = false
+        d.wait = INTERVAL
+        d.clip = 0.0
+        d.elapsed = 0
+    }
+    if d.wait > 0 { d.wait -= 1 }
+    if d.elapsed < 100 && (d.winding || d.elapsed > 0) { d.elapsed += 1 }
+}
+// On a quick second cut the knight can start moving again just before the
+// blade arrives. Anticipate that pose while the feet are still planted.
+fn Duel.foresee(d: Duel, f: Feel, left: u32) -> Option<math.Vec3> {
+    if d.hit.age + left > rest_ticks() { return .None }
+    let foe = d.foe.clone()
+    let h = d.hit.clone()
+    let stance = d.stance.clone()
+    for i in 0..left {
+        if h.moved > 0 {
+            if !h.stunned(f) { foe.tick(cast.Act {}, kit.TICK) { _x, _z => 0.0 } }
+            stance.step(h, 0.0, 0.0)
+        }
+        let _ = h.step(f)
+    }
+    stance.set(foe, 0)
+    .Some(d.mark.mark(d.order.next(f.places)).on(foe.cast, stance.skin))
+}
+/// Aim just past the clip's event to avoid a one-tick rounding error. Even if
+/// wind-up changes halfway through, only the fighter's "hit" event opens a strike.
+fn Duel.swing(mut d: Duel, go: cast.Act, stick: math.Vec2, frozen: bool, f: Feel) -> bool {
+    let dt = kit.TICK
+    if d.winding {
+        let total = ticks(f.windup_ms)
+        let left = if total > d.elapsed { total - d.elapsed + 1 } else { 1u32 }
+        dt = (d.event() - d.clip) / left.to_f32()
+        // A walking fighter holds the torso farther back. Follow the actual
+        // swing up to its event, starting again if the player changes course.
+        let next = d.order.next(f.places)
+        if d.elapsed == 1 || next != d.plan.place {
+            d.upcoming = d.foresee(f, left)
+            d.plan.place = next
+        }
+        if left > 1 && (d.elapsed == 1 || stick != d.stick) {
+            let preview = d.hero.clone()
+            for i in 0..left { preview.tick(go, dt) { _x, _z => 0.0 } }
+            d.plan = Impact { place: next, pose: preview.actor.skin.clone(), shoulders: shoulders(preview.actor), moved: 0 }
+            d.stick = stick
+        }
+    } else if frozen { return false } else if d.clip > 0.0 && d.clip < 0.95 {
+        dt = (0.951 - d.event()) / ticks(f.recovery_ms).to_f32()
+    }
+    if d.winding || d.clip > 0.0 { d.clip = (d.clip + dt).min(0.951) }
+    d.hero.tick(go, dt) { _x, _z => 0.0 }
+    if !d.hero.said.any({ e => e == "hit" }) { return false }
+    d.winding = false
+    d.strike.begin(1)
+    let hurt = d.there.sub(d.here).length() <= REACH && d.strike.touch(logic.Entity { slot: 1, gen: 1 })
+    d.strike.step()
+    hurt
+}
+fn Duel.lunge(d: Duel, f: Feel) -> f32 {
+    let t = if d.winding { d.clip / d.event() } else { (1.0 - (d.clip - d.event()) / 0.45).max(0.0) }
+    if d.clip == 0.0 { 0.0 } else { f.lunge * t * t }
+}
+fn Duel.contact(mut d: Duel, f: Feel) fails { cast.Bad } {
+    d.health -= 1
+    d.foe.play(if d.health == 0 { "death" } else { "hit" }, false)?
+    let place = d.order.land(f.places)
+    d.tilt = math.Vec3.ZERO
+    d.hit = Impact { place, varied: f.places != "chest", shoulders: shoulders(d.hero.actor),
+        age: 0, moved: 0, at: d.there, way: d.way(), plate: d.mark.mark(place).on(d.foe.cast, d.stance.skin), guard: d.hero.actor.at(), target: d.foe.at(), pose: d.hero.actor.skin.clone() }
+}
+fn Duel.cut_picture(mut d: Duel) {
+    d.was = .None
+    d.snap = true
+}
+/// A second swing can start behind a held pose. Its hit replaces the pose and
+/// restarts the hold. Neither the input buffer nor the strike timer waits for it.
+fn Duel.tick(mut d: Duel, attack: bool, stick: math.Vec2, f: Feel) -> bool fails { cast.Bad } {
+    d.was = if d.snap { .None } else { .Some(d.picture(f)) }
+    d.snap = false
+    let facing = d.way()
+    let frozen = d.hit.step(f)
+    let alive = d.health > 0
+    let pushed = d.push(f)
+    let (player, enemy) = if alive { d.walk(stick, pushed) } else { (cast.Act {}, cast.Act {}) }
+    if alive {
+        d.face()
+        d.advance(attack, f)?
+    } else { d.fallen += 1 }
+    let winding = d.winding
+    let hurt = d.swing(player, stick, frozen, f)
+    d.hero.actor.walker.at = d.here
+    if !frozen && (!alive || !d.hit.stunned(f)) {
+        d.foe.tick(enemy, kit.TICK) { _x, _z => 0.0 }
+    }
+    d.foe.walker.at = d.there
+    if !frozen {
+        d.stance.step(d.hit, enemy.go.forward, facing.cross(d.way()).y)
+        if alive {
+            let floor = d.mount(f)
+            floor.p.y = 0.0
+            d.stance.feet.follow(floor, smooth(d.stance.walk), d.hit, f)
+        }
+        d.stance.set(d.foe, if alive { 0 } else { d.hit.moved })
+    }
+    if hurt { d.contact(f)?; d.was = .None }
+    d.settle(f, winding && !d.winding && !hurt)
+    d.move_guard(f)
+    // Release from the drawn hand after this tick's recoil has settled.
+    if !alive && d.hit.moved == DROP { d.stance.loose = .Some(d.picture(f).blade) }
+    hurt
+}

@@ -1,0 +1,78 @@
+namespace sword_hit
+
+// Knuckles in the hand's bind frame. The palm faces inwards, the thumb
+// points forwards. Overlap the rows so the joints can close into a fist.
+fn gauntlet(j: cast.Job, mut s: cast.Sculpt, p: Plate, side: str, sign: f32) fails { cast.Bad } {
+    p.iron(mut s, [(-108.0, 29.0, 50.0), (-84.0, 33.0, 52.0), (-48.0, 32.0, 46.0), (12.0, 30.0, 39.0)])
+    p.iron(mut s, [(-109.0, 34.0, 54.0), (-101.0, 36.0, 55.0), (-77.0, 34.0, 54.0)])
+    p.edge(mut s, [v3(sign * 33.0 * (i.to_f32() * 0.314159).sin(), -78.0, 53.0 * (i.to_f32() * 0.314159).cos()) for i in 0..=10u32], math.Vec3.Y, 2.2, gold())
+    for i in 0..5u64 {
+        let at = finger_start(i, sign)
+        for k in 0..3u64 {
+            let joint = j.bone("${DIGITS[i][k]}_$side")?
+            let axis = finger_axis(i, k, sign)
+            let length = LENGTH[i][k]
+            let size = (if i == 0 { 17.0f32 } else if i == 4 { 11.8 } else { 13.2 }) - k.to_f32() * 0.8
+            let turn = p.turn.mul(math.Quat.from_rotation_arc(math.Vec3.Y.scale(-1.0), axis))
+            let finger = Plate { bone: joint, at: p.point(at, steel()).p, turn, ..p }
+            s.tube(cast.STEEL, 6, 5) { u, v =>
+                let row = (v * 5.0).round().to_u64()
+                let y = [-length - 4.0, -length + 1.0, -length + 4.0, -4.0, 3.0, 8.0][row]
+                let r = size * [0.54f32, 0.86, 0.97, 1.0, 0.96, 0.67][row]
+                let shade = [0.2f32, 0.31, 0.90, 1.0, 0.76, 0.25][row]
+                let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+                finger.point(v3(sn * r * 1.14, y, -cs * r), steel().scale(shade))
+            }
+            at = at.add(axis.scale(length))
+        }
+    }
+}
+
+const DIGITS: [[str; 3]; 5] = [["thumb_base", "thumb", "thumb_tip"], ["index", "index_mid", "index_tip"],
+        ["fingers", "curl", "fingers_tip"], ["ring", "ring_mid", "ring_tip"], ["pinky", "pinky_mid", "pinky_tip"]]
+const LENGTH: [[f32; 3]; 5] = [[50.0f32, 38.0, 32.0], [48.0, 29.0, 26.0], [53.0, 34.0, 27.0], [49.0, 31.0, 27.0], [38.0, 23.0, 25.0]]
+fn finger_start(i: u64, sign: f32) -> math.Vec3 {
+    let start = [v3(-10.0, -21.0, -24.0), v3(0.0, -101.0, -31.0), v3(3.0, -105.0, -10.0), v3(1.0, -99.0, 11.0), v3(-3.0, -90.0, 30.0)]
+    start[i].mul(v3(sign, 1.0, 1.0))
+}
+fn finger_axis(i: u64, k: u64, sign: f32) -> math.Vec3 {
+    if i == 0 {
+        [v3(-0.32 * sign, -0.68, -0.66), v3(-0.24 * sign, -0.82, -0.52), v3(-0.20 * sign, -0.90, -0.42)][k]
+    } else {
+        v3(-sign * [0.06f32, 0.17, 0.28][k], -1.0, finger_start(i, sign).z * 0.001)
+    }.normalize_or_zero()
+}
+
+fn handle() -> anim.Xf {
+    anim.Xf { p: mm(-48.7, -71.0, -28.0), q: math.Quat.from_rotation_x(-1.5707963) }
+}
+
+// Targets for each row of knuckles around the oval leather grip. Work
+// from the same starts and directions as the open gauntlet above.
+@derive(Copy) struct Knuckle { j: u64, shut: anim.Xf, pivot: math.Vec3, roll: f32 }
+fn knuckles(r: anim.Rig, bind: anim.Xf, arm: Arm) -> Vec<Knuckle> fails { cast.Bad } {
+    let fingers: Vec<Knuckle> = []
+    let scale = r.world[arm.arm].p.distance(r.world[arm.fore].p) / 0.285
+    for i in 0..5u64 {
+        let at = finger_start(i, 1.0)
+        let z = [ -30.0f32, -26.0, -4.0, 18.0, 40.0 ][i]
+        let curve = if i == 0 {
+            [v3(42.0, 50.0, -4.0), v3(-3.0, 32.5, -19.0), v3(-37.0, 25.0, -19.0), v3(-52.0, 4.0, -16.0)]
+        } else {
+            let x = if i == 4 { -27.4f32 } else { -28.3 }
+            [v3(45.0, -21.0, z), v3(-1.0, -29.0, z), v3(x, -20.0, z), v3(x, 6.0, z)]
+        }
+        for k in 0..3u64 {
+            let j = joint(r, "${DIGITS[i][k]}_r")?
+            let axis = finger_axis(i, k, 1.0)
+            let aim = curve[k+1].sub(curve[k]).normalize_or_zero()
+            let from = bind.mul(anim.Xf { p: at.scale(scale * 0.001) })
+            let to = anim.Xf { p: handle().p.add(curve[k].scale(0.001)), q: math.Quat.from_rotation_arc(axis, aim) }
+            let shut = to.mul(from.inverse()).mul(r.world[j])
+            let roll = if i == 0 { -0.85f32 } else { 1.48 }
+            fingers.push(Knuckle { j, shut, roll, pivot: handle().p.add(curve[0].scale(0.001)) })
+            at = at.add(axis.scale(LENGTH[i][k]))
+        }
+    }
+    fingers
+}
