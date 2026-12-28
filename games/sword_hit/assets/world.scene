@@ -1,10 +1,10 @@
-// An open practice court. Low rails keep both fighters in view.
+// An open practice court on a misty morning. Low rails keep both fighters in view.
 scene world min=-60,-12,-60 max=60,32,60
 entity blade tags=stock
   model file=sword.glb
 entity air
-  sun azimuth=232 height=36 power=5.2 color=#ffe5bf
-  sky zenith=#5187ae horizon=#fde3b5 ground=#474745 fog=0.056
+  sun azimuth=22 height=14 power=5.2 color=#ffe5bf
+  sky zenith=#5187ae horizon=#fde3b5 ground=#474745 fog=0.026
 entity ground at=0,-0.5,0
   terrain size=110 relief=5 scale=22 flat=19 seed=17 color=#456256 second=#577054
   material say=grass

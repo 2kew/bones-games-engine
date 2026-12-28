@@ -17,11 +17,12 @@ pub struct Game {
 pub fn init() -> Game needs { rhi.Host, plat.Plat } fails { cast.Bad } {
     let k = kit.Kit.open(kit.KitDesc {
         title: "Sword Hit", assets: "games/sword_hit/assets", theme: "Midnight", letters: "carved"
-        mouse_look: false, touch_controls: false
+        mouse_look: false, touch_controls: false, weather: morning()
     })
     k.bind("strike", "Strike", app.KEY_SPACE, kit.PAD_A)
     k.bind("reset", "Back to the start", app.KEY_R, kit.PAD_Y)
     k.settings.shakes = true
+    grade(mut k.frame.post)
     k.ready()
     teach(mut k)
     let level = kit.Level.open(k, "world")
@@ -160,6 +161,7 @@ fn Game.play_frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     g.k.agent.goal("fall", g.fight.health == 0)
     if !g.k.drawing() { return }
     g.level.draw(mut g.k)
+    g.k.light(lamp(picture.middle))
     if g.level.ready {
         let player = g.fight.hero.actor.models[0]
         if sword is .Some(id) {

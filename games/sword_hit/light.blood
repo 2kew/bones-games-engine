@@ -1,0 +1,20 @@
+/// A low sun behind the pines, and mist for its beams to show in. `world.scene` says where the sun stands:
+/// a beam is the air between two shadows of the trees, so look again after either is moved.
+namespace sword_hit
+
+/// Thick at the ground and gone above the trees. The dust is kept low, or the whole picture turns brown.
+fn morning() -> sky.Weather {
+    sky.Weather { haze: 0.6, fog: 0.026, fog_falloff: 0.13, fog_color: v3(0.95, 0.98, 1.0), ..sky.Weather.MIST }
+}
+/// Mist takes contrast and colour away. This gives some back.
+fn grade(mut p: gfx.Post) {
+    p.contrast = 1.2
+    p.saturation = 1.25
+    p.temperature = -0.04
+    p.bloom = 0.09
+    p.vignette = 0.24
+}
+/// The sun is behind the fighters, so a soft lamp beside the camera shows their faces and armour. It goes where they go.
+fn lamp(middle: math.Vec3) -> gfx.Light {
+    gfx.Light { pos: middle.add(v3(-2.2, 3.4, 4.2)), range: 14.0, color: v3(26.0, 28.0, 32.0), shadow: false }
+}

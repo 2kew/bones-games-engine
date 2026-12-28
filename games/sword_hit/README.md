@@ -5,6 +5,10 @@ blows without blocking or striking back. Land four blows and he drops it
 as he falls. He disappears while lying on the ground. The next knight
 starts farther away and walks into reach with his sword held low.
 
+It is a misty morning. The sun stands low behind the pines and shines
+through the gaps between them. To change the light, turn the sun in
+`assets/world.scene` and set the mist in `light.blood`.
+
 Space, left click or pad A swings. Tap twice to queue a second blow. Move with WASD
 or the left stick. R or pad Y puts both fighters back at the start.
 
