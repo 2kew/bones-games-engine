@@ -165,11 +165,16 @@ function teach({ parts, takes, base, restart }, live, last, choose) {
   // A version can be reached through a later letter. A lone version starts at Y, or O without Y.
   const reached = single ? [start] : [first, ...anchors], steps = single ? takes : takes.slice(1)
   const remaining = new Set(steps), introduced = new Map()
+  // What to hold each version against in a picture: for the first what the player had, for the others the step that led there.
+  const parents = new Map([[first.id, changes(start, first).length ? start.id : original.id]])
   // Two routes to the same version can teach different parts. Keep both names.
   for (const a of reached) for (const b of steps) {
     const diff = changes(a, b)
     if (diff.length !== 1) continue
-    if (remaining.delete(b)) reached.push(b)
+    if (remaining.delete(b)) {
+      reached.push(b)
+      if (b !== first) parents.set(b.id, a.id)
+    }
     // A one-step route from Original can merely restore a part to the plain start.
     if (!introduced.has(diff[0]) && (single || changes(first, b).includes(diff[0]))) introduced.set(diff[0], b)
   }
@@ -194,12 +199,12 @@ function teach({ parts, takes, base, restart }, live, last, choose) {
     }
   }
   if (problems.length) throw new Refusal(problems.join('\n') + '\nOne part is one technique. It can use several dials. Do not merge parts to pass.')
-  // What to hold each version against in a picture: for the first what the player had, for the others the version
-  // one step away, an earlier letter if there is one.
-  const parents = new Map([[first.id, changes(start, first).length ? start.id : original.id]])
-  for (const t of steps) if (t !== first && !remaining.has(t)) {
-    const n = takes.indexOf(t), near = [...takes.slice(0, n), ...anchors, ...takes.slice(n + 1)]
-    parents.set(t.id, near.find(a => changes(a, t).length === 1).id)
+  // The player has just seen the earlier letters, so prefer one that is a step away. Two versions held against each
+  // other would hide that neither differs from the start: never one that itself leads back to this version.
+  const leads = (a, t) => { for (let p = a.id; p; p = parents.get(p)) if (p === t.id) return true }
+  for (const t of steps) {
+    const near = takes.slice(0, takes.indexOf(t)).find(a => changes(a, t).length === 1 && !leads(a, t))
+    if (near) parents.set(t.id, near.id)
   }
   return parents
 }

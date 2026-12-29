@@ -523,6 +523,9 @@ test('look holds each version against the nearest one the player has seen', asyn
   const set = { mist: 0.045, ...Object.fromEntries(Object.entries(sun).map(([d, v]) => [d, v.original])) }
   r.takes = [{ ...plain, set: lesson().base }, { ...fog, set: { ...lesson().base, mist: 0.045 } }, { ...both, set }]
   assert.equal(await against(r), 'AO BA CB')
+  // B is reached through C. They are not held against each other: C starts from Original.
+  r.takes = [r.takes[0], { ...fog, set: { ...set, sun_height: 14, sun_side: 22 } }, { ...back, set: { ...set, mist: 0.02, sun_height: 14, sun_side: 22 } }]
+  assert.equal(await against(r), 'AO BC CO')
 })
 test('what a running game writes asks for no new build', t => {
   const { dir, put } = game(t), name = '../' + dir.slice(ROOT.length + 1)

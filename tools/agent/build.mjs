@@ -95,7 +95,7 @@ export async function build(ctx, g, web) {
     rmSync(mark, { force: true }); tell()
     if (!web) {
       const r = await alone(() => { begun = true; return exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx) }, ctx.signal)
-      if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`, WIN && there && /errno 13\b/.test(r.all) ? `the code changed, and Windows cannot replace a program that runs: close ${g}, then try again` : undefined)
+      if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`, WIN && there && /errno 13\b/.test(r.all) ? `Windows cannot replace a program that runs: if ${g} is open, close it and try again` : undefined)
       return keep()
     }
     const r = await alone(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx) }, ctx.signal)
