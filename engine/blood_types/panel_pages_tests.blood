@@ -1,5 +1,36 @@
 namespace blood_types
 
+test "an open part teaches its name before Values, unless the heading already says it" {
+    let t = panel_round()
+    t.step(1)
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 30)
+    assert !o.values && o.page(t.panel()).marks.any({ m => m.text == "Called: hitstop" })
+    o.values = true
+    assert o.page(t.panel()).marks.any({ m => m.text == t.panel().parts[0].value })
+    for term in ["", "Pause", " pause "] {
+        t.round.parts[0].term = term.clone()
+        assert !o.page(t.panel()).marks.any({ m => m.text.starts_with("Called:") })
+    }
+}
+
+test "a long term wraps above the controls on a phone" {
+    let t = panel_round()
+    t.step(1)
+    t.round.parts[0].term = "screen space ambient occlusion"
+    let o = Overlay.new()
+    o.show(t)
+    o.tap(mut t, 30)
+    let c = ui.Canvas.new()
+    c.begin(320.0, 640.0)
+    let s = Sheet { w: 292.0, extra: 1.0, step: 48.0 }
+    s.contents(mut c, o, t.panel())
+    let labels = [m.r for m in s.marks if m.text == "Called: screen space ambient occlusion"]
+    assert labels.len() == 1 && labels[0].h > 24.0 && labels[0].right() <= s.w
+    assert s.marks.any({ m => m.text == "Values" && m.r.y > labels[0].bottom() })
+}
+
 test "open, turn, try, turn again returns to the same part and Escape backs up one level" {
     let t = many_parts()
     let o = Overlay.new()

@@ -47,6 +47,12 @@ export async function main(words) {
   const t0 = Date.now(), stop = new AbortController(); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { if (stop.signal.aborted) process.exit(130); stop.abort() })
   try {
     const r = await OPS[name].run({ session, signal: stop.signal, progress: t => { if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${t}`); else if (name === 'playtest') process.stderr.write(`${Math.round((Date.now() - t0) / 1000)} s: ${t}\n`) } }, args); if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
-    const more = (r.images || []).map(rel).filter(f => !r.text.includes(f)); console.log(r.text + (more.length ? '\npictures: ' + more.join(', ') : '')); return r.ok === false ? 1 : 0
+    const more = (r.images || []).map(rel).filter(f => !r.text.includes(f))
+    const text = r.text + (more.length ? '\npictures: ' + more.join(', ') : '')
+    if (r.afterPrint) {
+      await new Promise((done, fail) => process.stdout.write(text + '\n', e => e ? fail(e) : done()))
+      await r.afterPrint()
+    } else console.log(text)
+    return r.ok === false ? 1 : 0
   } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 }
 }

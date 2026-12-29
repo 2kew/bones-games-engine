@@ -10,6 +10,7 @@ Bones is a game engine in Blood, a compiled language. No editor: you write code 
 
 | You want | Use |
 | --- | --- |
+| a change in look, sound or feel | [Blood Types](references/blood-types.md) to try one named change at a time, unless fixing a bug or given an exact value |
 | a game | `tools/bones guide "your idea in your own words"` gives a plan. Then `tools/bones new my_game --kind third --empty`: it runs, with a player, a camera and screens, and nothing of another game. Without `--empty` a small finished game to change |
 | a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide example` shows a recipe; write yours into `build/chair.txt`, then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb`: every part keeps its name and pivot, `--light` for a file that a game loads |
 | a picture, card or icon | `tools/bones sprite guide example` shows a recipe; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |

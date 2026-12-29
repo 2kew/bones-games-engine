@@ -45,6 +45,9 @@ fn Sheet.expand(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel, r: Row) {
     s.w -= 20.0
     let soft = style(13.0, SOFT, false)
     s.para(mut c, r.notice, style(14.0, INK, false))
+    if !r.term.is_empty() && std.text.lower(r.term.trim()) != std.text.lower(r.name.trim()) {
+        s.para(mut c, "Called: ${r.term}", style(14.0, INK, true))
+    }
     if !r.can_keep { s.details(mut c, r, o.values, "The same in every version.", soft) }
     else {
         if !p.original {
@@ -105,7 +108,7 @@ fn Sheet.details(mut s: Sheet, mut c: ui.Canvas, r: Row, values: bool, text: str
     s.marks.push(Mark { r: ui.rect(toggle.right() - 18.0, toggle.y, 18.0, toggle.h), fold: if values { -2.5 } else { 2.5 } })
     s.target(toggle, .Values)
     s.y += std.f32.max(h + 10.0, toggle.h)
-    if values { s.para(mut c, if r.term.is_empty() { r.value } else { "${r.term}: ${r.value}" }, style(13.0, SOFT, false)) }
+    if values { s.para(mut c, r.value, style(13.0, SOFT, false)) }
 }
 fn Sheet.sources(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel, r: Row) {
     if s.keys_only {

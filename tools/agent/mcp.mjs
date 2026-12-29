@@ -9,7 +9,7 @@ import { Runs } from './link.mjs'
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'], LIMIT = 4 << 20
 const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be driven by you. For game descriptions call guide with idea first, then implement the relevant mechanics and checks. Pass the same idea to new for starter selection. Respect explicit exclusions. Loop: api (what the engine offers: signatures, fields, defaults) and docs (guides) -> edit files -> check -> screenshot or sheet (look critically) -> play or playtest -> profile -> preflight. "run" keeps a game open for play, look, state, set, call and time. Read AGENTS.md before writing Blood, docs/AGENTS_GUIDE.md for the way from an idea to a tested game.`
 const READ_ONLY = new Set(['list', 'api', 'docs', 'check', 'lint', 'status', 'state', 'log', 'guide'])
-const LOCAL = new Set([...READ_ONLY, 'compare', 'stop'])
+const LOCAL = new Set([...READ_ONLY, 'compare', 'stop', 'types'])
 const MAX_CALLS = 16
 const schema = args => ({ type: 'object', properties: Object.fromEntries(Object.entries(args).map(([k, s]) => [k, { type: s.type, description: s.about, ...(s.choices ? { enum: s.choices } : {}), ...(s.type === 'object' ? { additionalProperties: { type: 'string' } } : {}) }])), required: Object.keys(args).filter(k => args[k].required), additionalProperties: false })
 const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: o.about, inputSchema: schema(o.args), annotations: { readOnlyHint: READ_ONLY.has(name), openWorldHint: !LOCAL.has(name) } }))
@@ -50,14 +50,18 @@ export async function serve(input, output) {
       rm(s.dir, { recursive: true, force: true }).catch(() => {})
     }
   } catch {}
-  const send = m => output.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'), fail = (id, code, message) => send({ id, error: { code, message } })
+  const send = (m, done) => output.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n', done), fail = (id, code, message) => send({ id, error: { code, message } })
   async function call(id, p) {
     const name = p?.name; if (typeof name !== 'string' || !Object.hasOwn(OPS, name)) return fail(id, -32602, `there is no tool "${name}". Tools: ${Object.keys(OPS).join(', ')}`)
     const stop = new AbortController(), token = p._meta?.progressToken; let step = 0; running.set(id, stop)
     const progress = t => { if (token !== undefined) send({ method: 'notifications/progress', params: { progressToken: token, progress: ++step, message: t } }) }
     try {
       const r = await OPS[name].run({ session, signal: stop.signal, progress }, checked(name, p.arguments ?? {})); if (stop.signal.aborted) return
-      send({ id, result: { content: [{ type: 'text', text: r.text }, ...(r.images || []).map(f => ({ type: 'image', data: pictureFor(f).toString('base64'), mimeType: 'image/png' }))], isError: r.ok === false } })
+      const result = { content: [{ type: 'text', text: r.text }, ...(r.images || []).map(f => ({ type: 'image', data: pictureFor(f).toString('base64'), mimeType: 'image/png' }))], isError: r.ok === false }
+      if (!r.afterPrint) return send({ id, result })
+      // Once the answer is on the wire, a failed acknowledgement must not send a second response.
+      const error = await new Promise(done => send({ id, result }, done))
+      if (!error && !stop.signal.aborted) await r.afterPrint().catch(e => console.error(e.message))
     } catch (e) {
       if (stop.signal.aborted) return; if (!e.refusal) console.error(e)
       send({ id, result: { content: [{ type: 'text', text: e.refusal ? e.message : `internal error in ${name}: ${e.message}\nDo: report this; the server is still running` }], isError: true } })

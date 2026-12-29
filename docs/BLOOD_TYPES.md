@@ -1,5 +1,8 @@
 # Blood Types
 
+For a change in look, sound or feel, [teach one technique at a time](../skills/bones/references/blood-types.md)
+with `tools/bones types`.
+
 Try a change while you play. Keep the parts you like, switch to hear or feel the
 rest and send back your choice. The game reads a small file of versions. You or
 an agent can write it in a text editor.
@@ -10,8 +13,9 @@ From the repository root, make a directory called `.takes` and save this as
 `.takes/round.json`. It gives the sword one new pause on contact.
 
 ```json
-{"version":1,"id":"first","parts":[{"id":"pause","name":"Pause","dials":["hitstop_ms"]}],
- "takes":[{"id":"heavy","name":"Heavy","set":{"hitstop_ms":100}}]}
+{"version":1,"id":"first",
+ "parts":[{"id":"pause","name":"Pause","term":"hitstop","notice":"Watch the blade when it lands.","dials":["hitstop_ms"]}],
+ "takes":[{"id":"heavy","name":"Heavy","say":"The fighters freeze for a tenth of a second at contact.","set":{"hitstop_ms":100}}]}
 ```
 
 ```sh
@@ -20,6 +24,7 @@ BONES_BLOOD_TYPES=.takes build/sword_hit
 ```
 
 Press Space to strike. Press `]` for Heavy, then Backspace to replay the moment.
+Switch again for Original and listen for the hit as you watch the pause. Switch back to Heavy.
 Open the panel with `\` and press **Choose A**. Read the last line of
 `.takes/replies.jsonl`. Its `values` give `hitstop_ms` as 100. To try another
 pause, change the number and give the round a new id. Without a round you can
@@ -29,7 +34,7 @@ A through D are the offered versions. O plays the original. Y is **What you had*
 the starting values supplied in `base`. A mix shows up to three letters in type order,
 including the current version. When a new round arrives, the game can hold your
 previous mix until you switch. The old letters no longer apply.
-Try [two versions with parts to keep](../engine/blood_types/README.md#try-a-sword-hit)
+Try [three versions with parts to keep](../engine/blood_types/README.md#try-a-sword-hit)
 or see the [file and relay protocol](BLOOD_TYPES_PROTOCOL.md).
 
 Register the dials once with [the package](../engine/blood_types/README.md#in-your-game).
@@ -163,7 +168,7 @@ A note goes with your choice. To ask for a new round instead, press
 
 **Adjust parts** opens the last part you used. Press 1–6 to open a particular
 part from either page. On the five marks, Left and Right turn the part down
-and up. **Values** shows the numbers. While a part is open, press a letter
+and up. The open part gives the technique's name. **Values** shows the numbers. While a part is open, press a letter
 to take that part from the version. You can also move along **Take it from**
 with Left and Right and press Enter. Changes stay when you switch.
 **Undo** puts that part back under the version's control.

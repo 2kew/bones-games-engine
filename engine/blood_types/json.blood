@@ -17,6 +17,7 @@ fn Dial.definition(d: Dial) -> str {
     let items: Vec<str> = [pair("type", quote(d.kind)), pair("original", d.json(d.original))]
     if d.low is .Some(lo) { items.push(pair("min", std.json.encode<f32>(lo))) }
     if d.high is .Some(hi) { items.push(pair("max", std.json.encode<f32>(hi))) }
+    if d.whole { items.push("\"whole\":true") }
     if d.kind == "choice" { items.push(pair("choices", array([quote(c) for c in d.choices]))) }
     pair(d.name, object(items))
 }

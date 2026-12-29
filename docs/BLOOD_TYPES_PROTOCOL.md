@@ -19,7 +19,7 @@ invalid one gives a reason in `live.json`. A file over 64 KiB gives a warning in
 
 ## Offer a round
 
-[Sword Hit with two versions](../engine/blood_types/README.md#try-a-sword-hit)
+[Sword Hit with three versions](../engine/blood_types/README.md#try-a-sword-hit)
 shows a complete file. The round must fit in 65,536 bytes and 12 levels of arrays
 and objects. Leave out optional fields you do not use. Unknown or repeated fields
 are refused.
@@ -63,7 +63,7 @@ time in milliseconds, or zero on a clean exit. `moment` says a replay is availab
 
 `dials` maps names to definitions. Each has `original` and `type`.
 For `number`, use a finite f32 within the inclusive `min` and `max` if given.
-The game rounds counts to whole numbers. For `boolean` use true or false,
+The game rounds counts (`"whole":true`) to whole numbers. For `boolean` use true or false,
 for `choice` a string from `choices`, and for `color` a string like `"#edb241"`.
 
 `round` is the accepted id or `null`. `take` is a version id, `original` or

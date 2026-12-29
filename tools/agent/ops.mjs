@@ -21,6 +21,7 @@ import { PUPPET } from './puppet.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide } from './guide.mjs'
+import { types } from './types.mjs'
 import { advice, ideaArg, plan, sceneSettings, settingsFor } from './gameplay.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 import * as browser from './profile-web.mjs'
@@ -256,7 +257,7 @@ export const OPS = {
   },
   ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET, ...FONT, ...WORDS,
   ...preflight({ session, target, complaints, shotFile }),
-  guide
+  guide, types
 }
 
 /// Checks arguments against the table. `loose` turns command line texts into numbers and booleans.

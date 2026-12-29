@@ -12,12 +12,13 @@ From the repository root, make a folder called `.takes`. Save this as `.takes/ro
 {
   "version": 1, "id": "hit1",
   "parts": [
-    {"id": "pause", "name": "Pause", "dials": ["hitstop_ms"]},
-    {"id": "light", "name": "Sparks", "dials": ["sparks"]}
+    {"id": "pause", "name": "Pause", "term": "hitstop", "notice": "Watch the blade at contact.", "dials": ["hitstop_ms"]},
+    {"id": "light", "name": "Sparks", "term": "particle burst", "notice": "Watch how many sparks fly.", "dials": ["sparks"]}
   ],
   "takes": [
-    {"id": "heavy", "name": "Heavy", "set": {"hitstop_ms": 100, "sparks": 4}},
-    {"id": "bright", "name": "Bright", "set": {"hitstop_ms": 17, "sparks": 18}}
+    {"id": "plain", "name": "Plain", "say": "No pause and just a few sparks.", "set": {"hitstop_ms": 0, "sparks": 4}},
+    {"id": "heavy", "name": "Heavy", "say": "The blade stops for a moment. Count the same four sparks.", "set": {"hitstop_ms": 100, "sparks": 4}},
+    {"id": "bright", "name": "Bright", "say": "Compare with Plain. More sparks fly, still without a pause.", "set": {"hitstop_ms": 0, "sparks": 18}}
   ]
 }
 ```
@@ -27,9 +28,9 @@ tools/blood build sword_hit.main -o build/sword_hit
 BONES_BLOOD_TYPES=.takes build/sword_hit
 ```
 
-Press Space to swing, then `]` to try A. Open the panel with `\` and play B.
-Open **Adjust parts**. **Pause** is open. Under **Take it from**, choose A.
-**AB** means the pause from Heavy and the sparks from Bright. **Try it**
+Press Space to swing, then `]` to try A. Switch to B and back to A.
+Open the panel with `\` and play C. Press 1 to open **Pause** in **Adjust parts**.
+Under **Take it from**, choose B. **BC** means the pause from Heavy and the sparks from Bright. **Try it**
 replays the swing. Open the panel again and go **Back** to **Choose your mix**.
 The game appends one line to `.takes/replies.jsonl` with
 `"action":"use"`, `"round":"hit1"`, your note and the values

@@ -161,6 +161,7 @@ test "whole dials round both the played and reported count" {
     let t = BloodTypes {}
     assert !t.whole("sparks", 0.5, .None, .None)
     assert t.whole("sparks", 0.0, .Some(0.0), .Some(36.0))
+    assert std.json.Value.parse(t.live("game", 1))?.get("dials")?.get("sparks")?.get("whole")?.as_bool() == .Some(true)
     assert t.offer(SOLO, 0, false)
     t.step(1)
     t.nudge(0, -1)
