@@ -114,6 +114,8 @@ test('explicit kind overrides a suggestion and early and late jump settings are 
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 test('input text compiles to frames', () => {
+  for (const script of ['press LeftBracket, press RightBracket, press Backslash', 'press [, press ], press \\'])
+    assert.deepEqual(compile(script).events.map(e => e.code), [47, 47, 48, 48, 49, 49])
   const a = compile('hold W+Shift 2s, press Space, look left 90 30f')
   assert.deepEqual(a.events.slice(0, 5).map(e => [e.t, e.kind, e.code]), [[0, 1, 26], [0, 1, 225], [120, 2, 26], [120, 2, 225], [120, 1, 44]])
   const turn = a.events.filter(e => e.kind === EV.delta).reduce((s, e) => s + e.x, 0); assert.ok(Math.abs(turn * 0.0025 + Math.PI / 2) < 1e-9)

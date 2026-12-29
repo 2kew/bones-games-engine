@@ -67,7 +67,9 @@ const drawn = i => i?.events.some(e => e.kind === EV.text) ? 'all' : 'settle'
 async function film(ctx, g, a, frames) {
   const t = await target(ctx, g, a.web), size = sized(a.size), env = settings(g, a.env), files = frames.map(() => shotFile(ctx, g)), end = Math.max(...frames)
   const i = await prepare(ctx, g, a, { ...t, env })
-  if (hasAgent(g)) return session(ctx, g, { ...t, size, env }, async (l, r) => {
+  // A native Blood Types picture can use the game's own input script on Windows, without a Unix socket.
+  const scriptOnly = process.platform === 'win32' && env.BONES_BLOOD_TYPES && !a.web && !a.camera && frames.length === 1
+  if (hasAgent(g) && !scriptOnly) return session(ctx, g, { ...t, size, env }, async (l, r) => {
     let at = 0, state
     for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at, frames[k]); if (n > at) state = await l.play(i?.events ?? [], n, { from: at, draw: drawn(i) }); at = n; if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
     return { files, notes: complaints(r), state: { ...state, ...(await l.ask('state')) } }

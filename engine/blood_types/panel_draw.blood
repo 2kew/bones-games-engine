@@ -152,6 +152,7 @@ fn Overlay.delivery_text(o: Overlay, p: Panel) -> str {
     line
 }
 fn Overlay.strip_text(o: Overlay, p: Panel, touch: bool) -> str {
+    if !o.warning.is_empty() { return o.warning.clone() }
     if p.blind { return HIDDEN }
     if p.reload { return "New versions are ready. ${p.reload_text(o)}" }
     if !o.refusal.is_empty() && (o.card > 0.0 || !p.fresh) { return "$REFUSED Open the panel to try again." }

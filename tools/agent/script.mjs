@@ -2,7 +2,7 @@
 import { Refusal } from './core.mjs'
 
 // USB HID codes, as in engine/input.
-export const KEYS = { enter: 40, return: 40, escape: 41, esc: 41, backspace: 42, tab: 43, space: 44, minus: 45, equals: 46, comma: 54, period: 55, slash: 56, right: 79, left: 80, down: 81, up: 82, ctrl: 224, shift: 225, alt: 226, rshift: 229 }
+export const KEYS = { enter: 40, return: 40, escape: 41, esc: 41, backspace: 42, tab: 43, space: 44, minus: 45, equals: 46, leftbracket: 47, rightbracket: 48, backslash: 49, '[': 47, ']': 48, '\\': 49, comma: 54, period: 55, slash: 56, right: 79, left: 80, down: 81, up: 82, ctrl: 224, shift: 225, alt: 226, rshift: 229 }
 for (let i = 0; i < 26; i++) KEYS[String.fromCharCode(97 + i)] = 4 + i
 for (let i = 0; i < 10; i++) KEYS[i] = i ? 29 + i : 39
 for (let i = 1; i <= 12; i++) KEYS['f' + i] = 57 + i
@@ -15,6 +15,7 @@ export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
 export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20
+Blood Types: press LeftBracket | press RightBracket | press Backslash
 click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | type "text" | 3x(press Space, wait 0.5s) | # comment
 gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2 to pad4, stick2 to stick4, trigger2 to trigger4 are the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
@@ -22,7 +23,7 @@ buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
 export const PAD_NUMBERS = `In such lines kind 15 is a button (x 1 down, 0 up), 16 an axis. Buttons: ${PADS.map((_, i) => `${padName(i)} ${i}`).join(', ')}. Axes: left stick 0 (right 1) and 1 (ahead -1), right stick 2 and 3, triggers 4 and 5 (0 to 1). Add 256 for the second pad, 512 for the third, 768 for the fourth`
 
 const secs = (t, d) => { if (t === undefined) return d; const m = /^(\d+(?:\.\d+)?)(s|ms|f)?$/.exec(t); if (!m) throw new Refusal(`"${t}" is not a time`, 'write 2s, 500ms or 30f'); return Math.max(1, Math.round(m[2] === 'f' ? +m[1] : m[2] === 'ms' ? m[1] * 0.06 : m[1] * 60)) }
-const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()]; if (!c) throw new Refusal(`"${k}" is not a key`, 'use letters, digits, Space, Shift, Ctrl, Alt, Enter, Escape, Tab, Up, Down, Left, Right, F1 to F12; join with +'); return c })
+const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()]; if (!c) throw new Refusal(`"${k}" is not a key`, 'use letters, digits, Space, Shift, Ctrl, Alt, Enter, Escape, Tab, Up, Down, Left, Right, LeftBracket, RightBracket, Backslash, F1 to F12; join with +'); return c })
 const button = t => { const b = PADS.indexOf((t || '').toLowerCase()); if (b < 0) throw new Refusal(`"${t ?? ''}" is not a gamepad button`, `use ${PADS.map((_, i) => padName(i)).join(', ')}`); return b }
 const num = (t, what) => { const x = Number(t); if (t === undefined || t === '' || !Number.isFinite(x)) throw new Refusal(`${what} needs a number, not "${t ?? ''}"`); return x }
 /// Splits at commas and line ends outside quotes, brackets and pairs of numbers such as 0,1.

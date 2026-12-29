@@ -24,6 +24,36 @@ test "off needs no panel or input buffers" {
     assert !s.on() && !s.opened() && !s.replay && !s.changed
 }
 
+test "warn on the strip and leave the explanation to the open panel" {
+    let s = Live { game: "test", files: blood_types.Files {}, panel: blood_types.Overlay.new() }
+    s.refused = true
+    assert s.warning().contains("refused")
+    s.panel.show(blood_types.BloodTypes {})
+    assert s.warning().is_empty()
+    s.files.round_error = "Too big."
+    assert s.warning() == "Too big."
+}
+
+test "the seated player's View and Right stay out of the game, then return to the very same pad" {
+    let s = Live { game: "test", files: blood_types.Files {}, panel: blood_types.Overlay.new() }
+    let pads = app.Pads.new()
+    let raw = ui.Pad.new()
+    raw.on = true
+    let game = raw.clone()
+    for key in [ui.PAD_BACK, ui.PAD_RIGHT] {
+        raw.down[key.to_u64()] = true
+        for i in 0..2u64 { pads.list[i].v[6 + key.to_u64()] = 1.0 }
+    }
+    let pad = logic.Pad { v: pads.list[1].v.clone() }
+    filter_pad(mut pad, raw, game, false)
+    s.lend(mut pads, 1, pad)
+    assert pads.list[1].v.all({ v => v == 0.0 })
+    assert pads.list[0].v[10] == 1.0 && pads.list[0].v[20] == 1.0
+    pads.lead = 0
+    s.give_back(mut pads)
+    assert pads.list[1].v[10] == 1.0 && pads.list[1].v[20] == 1.0
+}
+
 test "a panel shortcut stays out of the game, including the frame the panel closes" {
     let raw = ui.Pad.new()
     raw.on = true

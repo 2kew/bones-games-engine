@@ -77,6 +77,7 @@ fn Sheet.adjust_parts(mut s: Sheet, mut c: ui.Canvas) {
     s.offer(mut c, "Turn parts up or down", "Or mix in parts of other versions.", .Adjust, "$ADJUST  ›", false)
 }
 fn Sheet.contents(mut s: Sheet, mut c: ui.Canvas, o: Overlay, p: Panel) {
+    if !o.warning.is_empty() { s.para(mut c, o.warning, style(15.0, INK, true)) }
     let title = style(20.0, INK, true)
     let body = style(14.0, INK, false)
     let dim = style(14.0, SOFT, false)

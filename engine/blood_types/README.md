@@ -24,7 +24,7 @@ Save this as `games/sword_hit/.takes/round.json`. Make the folder first.
 ```
 
 ```sh
-tools/bones types play sword_hit
+node tools/bones types play sword_hit
 ```
 
 Press Space to swing, then `]` to try A. Switch to B and back to A.

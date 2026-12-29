@@ -27,6 +27,8 @@ pub struct Overlay {
     pub caught: bool = false
     /// The game is editing its own text.
     pub game_typing: bool = false
+    /// A message from the game about this session, also visible on the strip.
+    pub warning: str = ""
     web: bool = false
     scale: f32 = 1.0
     pub open: bool = false
@@ -92,7 +94,8 @@ pub fn Overlay.new() -> Overlay {
 }
 pub fn Overlay.typing(o: Overlay) -> bool { o.captured && o.editing }
 fn Overlay.mobile(o: Overlay) -> bool { (o.touch || o.upright) && !o.controller }
-fn Overlay.close(mut o: Overlay) {
+/// Put the panel away without discarding the draft.
+pub fn Overlay.close(mut o: Overlay) {
     o.captured = false
     o.open = false
     o.receipt = false

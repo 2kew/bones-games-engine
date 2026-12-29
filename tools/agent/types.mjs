@@ -1,7 +1,7 @@
 // The same file and limits as engine/blood_types/round.blood, then the lesson.
 import fs, { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { inside, lock, Refusal, rel, sleep, game as gameName, games } from './core.mjs'
+import { ROOT, inside, lock, Refusal, rel, sleep, game as gameName, games } from './core.mjs'
 import { build } from './build.mjs'
 import { launch, reason } from './link.mjs'
 
@@ -110,6 +110,20 @@ function validate(r, live) {
   if ('start' in r && !ids.has(r.start)) bad('Unknown start.', 'use a version id from this round')
 }
 
+// Whole words only. Allow a technique to be written together, apart or with hyphens.
+function named(text, term) {
+  const words = s => s.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
+  const name = words(term).join(''), line = words(text ?? '')
+  for (let i = 0; i < line.length; i++) {
+    let phrase = ''
+    for (let j = i; j < line.length && phrase.length <= name.length; j++) {
+      phrase += line[j]
+      if (phrase === name || phrase === name + 's' || phrase + 's' === name) return true
+    }
+  }
+  return false
+}
+
 function teach({ parts, takes, base, restart }, live, last, choose) {
   const problems = [], first = takes[0], original = { name: 'Original' }
   const keys = Object.keys(base ?? {}), start = keys.length ? { name: 'What you had (base)' } : original
@@ -152,11 +166,12 @@ function teach({ parts, takes, base, restart }, live, last, choose) {
     const diff = changes(a, b)
     if (diff.length !== 1) continue
     if (remaining.delete(b)) reached.push(b)
-    if (!introduced.has(diff[0])) introduced.set(diff[0], b)
+    // A one-step route from Original can merely restore a part to the plain start.
+    if (!introduced.has(diff[0]) && (single || changes(first, b).includes(diff[0]))) introduced.set(diff[0], b)
   }
   for (const [p, t] of introduced) {
     const term = p.term?.trim()
-    if (!term || takes.some(v => [v.name, v.say].some(s => s?.toLowerCase().includes(term.toLowerCase())))) continue
+    if (!term || takes.some(v => [v.name, v.say].some(s => named(s, term)))) continue
     const tip = [p.notice, t.say, p.name].find(s => s && term.length + 2 + s.length <= 120)
     problems.push(`"${t.name}" changes "${p.name}", but the player only sees its real name in Adjust parts. Put "${term}" in a version's name or say. Try "${term}: ${tip}" in say.`)
   }
@@ -289,36 +304,65 @@ async function wait(dir, timeout, signal) {
 // Only the apostrophe needs to leave single quotes in Bash. PowerShell doubles it instead.
 const quote = (s, powershell = false) => "'" + s.replaceAll("'", powershell ? "''" : `'"'"'`) + "'"
 function command(what, folder) {
-  return `tools/bones types ${what} --game ${quote(folder)}` +
-    (folder.includes("'") ? `\nIn PowerShell\nnode tools/bones types ${what} --game ${quote(folder, true)}` : '')
+  const cmd = `node tools/bones types ${what} --game`
+  if (/^[\w .:/\\-]+$/.test(folder)) return `${cmd} "${folder}"`
+  return `${cmd} ${quote(folder)}` +
+    (folder.includes("'") ? `\nIn PowerShell\n${cmd} ${quote(folder, true)}` : '') +
+    (!/["%\r\n]/.test(folder) ? `\nIn cmd\n${cmd} "${folder}"` : '')
 }
 function playHint(dir, folder, live) {
   const path = rel(dir), all = games(), local = all.find(g => path === `games/${g}/.takes`)
-  if (local) return `tools/bones types play ${local}`
+  if (local) return `node tools/bones types play ${local}`
   const name = all.includes(live?.game) ? live.game : 'GAME'
   return command(`play ${name}`, folder)
 }
 // A player needs no control socket or test save. Leave the game running after the command ends.
 async function play(ctx, name, dir, compile, start) {
+  const pkg = fs.readFileSync(join(ROOT, 'games', name, 'package.blood'), 'utf8').replace(/\/\/.*$/gm, '')
+  if (!/name:\s*"blood_types"/.test(pkg))
+    throw new Refusal(`${name} has no blood_types dependency. It cannot show these versions.`, 'add a session as in engine/kit_types/README.md')
+  async function available() {
+    const live = await json(dir, 'live.json')
+    if (running(live)) throw new Refusal(`${live.game || 'A game'} is already reporting in at ${rel(dir)}.`, 'use that copy or close it before starting another')
+  }
+  await available()
   const exe = await compile(ctx, name, false)
+  await available() // A first build can take minutes.
   if (ctx.signal?.aborted) throw new Refusal('Cancelled before starting the game.')
   mkdirSync(dir, { recursive: true })
   const log = ctx.session.path('logs', `${name}-types-${Date.now()}.log`)
   const env = { ...process.env, BONES_BLOOD_TYPES: dir }
   for (const key of ['BONES_LINK', 'BONES_LINK_TOKEN', 'BONES_PAUSED', 'BONES_ASSETS']) delete env[key]
-  const p = start(name, { exe, env, log })
-  const exited = new Promise((done, fail) => {
-    p.once('error', fail)
-    p.once('exit', code => done({ code }))
-  })
+  const since = Date.now()
+  const p = start(name, { exe, env, log, stays: true, hide: env.BONES_HEADLESS === '1' })
   const headless = env.BONES_HEADLESS === '1' && Number(env.BONES_FRAMES) > 0
-  const ended = await (headless ? exited : Promise.race([exited, sleep(700)]))
-  if (ended) {
-    if (headless && ended.code === 0) return { text: `${name} finished headlessly. See ${rel(log)}.` }
-    throw new Refusal(`${name} stopped at once. ${reason({ log })}`, `read ${rel(log)}`)
+  const exited = new Promise(resolve => {
+    p.once('error', error => resolve({ error }))
+    p.once('exit', code => resolve({ code }))
+  })
+  try {
+    let ended = headless && await exited
+    while (!ended && Date.now() - since < 5000 && !ctx.signal?.aborted) {
+      ended = await Promise.race([exited, sleep(100)])
+      if (ended) break
+      const live = await json(dir, 'live.json')
+      if (p.exitCode != null || p.signalCode != null) { ended = await exited; break }
+      if (live?.game === name && live.at >= since && running(live))
+        return { text: `${name} started with ${rel(dir)}. Press Backslash during play to open the panel. See ${rel(log)}.` }
+    }
+    if (!ended) return { ok: false, text: `${name} is still starting or has not reported in. Check ${rel(dir)}/live.json and ${rel(log)}.` }
+    if (ended.error) throw ended.error
+    if (headless && ended.code === 0) {
+      const live = await json(dir, 'live.json')
+      // On a clean quit the game writes its last report with at: 0.
+      if (live?.game === name && fs.statSync(join(dir, 'live.json')).mtimeMs >= since)
+        return { text: `${name} finished headlessly. See ${rel(log)}.` }
+      throw new Refusal(`${name} finished without reporting in.`, `check engine/kit_types/README.md and ${rel(log)}`)
+    }
+    throw new Refusal(`${name} stopped during startup. ${reason({ log })}`, `read ${rel(log)}`)
+  } finally {
+    p.unref()
   }
-  p.unref()
-  return { text: `${name} started with ${rel(dir)}. Press Backslash during play to open the panel. See ${rel(log)}.` }
 }
 async function offer(dir, args, signal) {
   const { round, choose, action } = args, r = parse(await retry(() => fs.readFileSync(inside(round))))
@@ -361,7 +405,7 @@ export const types = {
     const { signal } = ctx
     const { action, game, round, choose, timeout } = args
     if (action === 'play' && (!round || choose !== undefined || timeout !== undefined))
-      throw new Refusal('types play needs a game name.', 'use tools/bones types play GAME [--game DIR]')
+      throw new Refusal('types play needs a game name.', 'use node tools/bones types play GAME [--game DIR]')
     if (action === 'play') gameName(round)
     if (['push', 'wait'].includes(action) && !game) throw new Refusal(`types ${action} needs --game DIR`, 'name the folder holding .takes')
     if (action !== 'wait' && !round) throw new Refusal(`types ${action} needs ROUND.json`, 'give the file of versions')
@@ -377,6 +421,7 @@ export const types = {
       return await offer(dir, args, signal)
     } catch (e) {
       if (e.refusal) throw e
+      if (action === 'play') throw new Refusal(`Could not start ${round}: ${e.message}`, 'check the game build, its libraries and the game folder')
       throw new Refusal(`Blood Types could not finish: ${e.message}`, 'check the round file and the game folder, then try again')
     }
   }

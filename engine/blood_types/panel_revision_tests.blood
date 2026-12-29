@@ -8,6 +8,18 @@ fn Overlay.page(o: Overlay, p: Panel) -> Sheet {
     s.answers(mut c, o, p)
     s
 }
+test "a session warning is readable in the strip and on the open page" {
+    let o = Overlay.new()
+    let t = many_parts()
+    o.warning = "This round is over 64 KiB. Send a smaller one."
+    assert o.strip_text(t.panel(), false) == o.warning
+    assert o.strip_text(t.panel(), true) == o.warning
+    o.show(t)
+    assert o.page(t.panel()).marks.any({ m => m.text == o.warning })
+    o.note = "Try more fog."
+    o.close()
+    assert !o.captured && !o.open && o.note == "Try more fog."
+}
 test "the rows keep their letters even when every part comes from A" {
     let t = many_parts()
     let o = Overlay.new()

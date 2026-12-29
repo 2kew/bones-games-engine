@@ -17,7 +17,7 @@ Space, left click or pad A swings. Tap twice to queue a second blow. Move with W
 or the left stick. R or pad Y puts both fighters back at the start.
 
 To try [Blood Types](../../engine/blood_types/README.md#try-a-sword-hit), copy the example
-into `games/sword_hit/.takes/round.json` and run `tools/bones types play sword_hit`. With an empty folder
+into `games/sword_hit/.takes/round.json` and run `node tools/bones types play sword_hit`. With an empty folder
 you can already ask for changes. An agent or a person can write the file while you play.
 For a local browser build, add `?BONES_BLOOD_TYPES=4747` to the address if a
 [relay](../../docs/BLOOD_TYPES_PROTOCOL.md#local-web-relay) is listening on that port.

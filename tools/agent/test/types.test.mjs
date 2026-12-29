@@ -2,10 +2,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
-import { ROOT, Session } from '../core.mjs'
+import { ROOT, Session, alive, sleep } from '../core.mjs'
 import { launch } from '../link.mjs'
 import { serve } from '../mcp.mjs'
 import { OPS } from '../ops.mjs'
@@ -150,6 +152,25 @@ test('name the technique in a version, even when another version introduces it',
   r.takes = [r.takes[1]]
   r.takes[0].name = 'Quick feet'
   await assert.rejects(check(r), /Quick feet.*variable jump height/)
+})
+test('a part that differs only from Original is not introduced by a version', async t => {
+  const { check, put } = game(t), r = lesson()
+  r.takes = r.takes.slice(0, 2)
+  put('live.json', { at: 0, dials: { ...sun, mist: { original: r.takes[1].set.mist } } })
+  await check(r)
+})
+test('techniques are whole words, with or without spaces, hyphens and a final s', async t => {
+  const { check } = game(t), r = lesson()
+  r.takes = r.takes.slice(0, 2)
+  r.takes[1].name = 'Watch'
+  for (const [term, say] of [['god ray', 'God rays!'], ['god rays', 'A GOD RAY.'], ['hit stop', 'Hitstop.'],
+    ['hitstop', 'A hit stop.'], ['rim-light', 'Rim light'], ['Depth of field', 'Depth-of-field.'], ['AO', '(AO)']]) {
+    r.parts[0].term = term
+    r.takes[1].say = say
+    await check(r)
+  }
+  r.takes[1].say = 'See chaos.'
+  await assert.rejects(check(r), /Put "AO"/)
 })
 test('a second route through Original cannot hide a technique', async t => {
   const { check, put } = game(t), r = lesson()
@@ -394,21 +415,22 @@ test('MCP acknowledges only after successful output', { timeout: 5000 }, async t
   })
   assert.equal(get('cursor.json').seq, 1)
 })
-test('suggested commands quote paths literally in both shells', async t => {
+test('suggested commands quote paths literally in Bash, PowerShell and cmd', async t => {
   const { run, dir } = game(t)
   const { text } = await run('push', lesson(), { game: join(dir, "it's $HOME") })
   assert.ok(text.includes(`it'"'"'s $HOME'`))
   assert.ok(text.includes("it''s $HOME'"))
   const commands = text.split('\n').filter(l => l.includes('tools/bones'))
-  assert.equal(commands.length, 4)
-  for (const line of commands) assert.match(line, /^(node )?tools\/bones types (play GAME|wait) --game '.*'$/)
+  assert.ok(text.includes(`it's $HOME"`))
+  assert.equal(commands.length, 6)
+  for (const line of commands) assert.match(line, /^node tools\/bones types (play GAME|wait) --game ('.*'|".*")$/)
 })
 test('play builds the named native game and starts it on the same mailbox as push', async t => {
   const { dir, box, put, run } = game(t)
   const ctx = { session: new Session('types-play-' + process.pid) }
   t.after(() => rmSync(ctx.session.dir, { recursive: true, force: true }))
   put('live.json', { game: 'sword_hit', at: 0 })
-  assert.match((await run('push', lesson())).text, /round will wait.\ntools\/bones types play sword_hit --game/)
+  assert.match((await run('push', lesson())).text, /round will wait.\nnode tools\/bones types play sword_hit --game "/)
   const args = { action: 'play', round: 'sword_hit', game: dir }
   const compile = (context, name, web) => {
     assert.equal(context, ctx)
@@ -422,6 +444,7 @@ test('play builds the named native game and starts it on the same mailbox as pus
   process.env = { ...original, BONES_HEADLESS: '1', BONES_FRAMES: '1', BONES_LINK: 'old', BONES_PAUSED: '1' }
   const start = (name, options) => launch(name, { ...options, args: ['-e', `
     const { BONES_BLOOD_TYPES, BONES_ASSETS, BONES_LINK, BONES_PAUSED } = process.env
+    require('node:fs').writeFileSync(BONES_BLOOD_TYPES + '/live.json', JSON.stringify({ game: 'sword_hit', at: 0 }))
     console.log(JSON.stringify([BONES_BLOOD_TYPES, BONES_ASSETS, BONES_LINK, BONES_PAUSED, process.cwd()]))
   `] })
   for (const game of [dir, box]) {
@@ -430,9 +453,82 @@ test('play builds the named native game and starts it on the same mailbox as pus
     const log = result.text.split('See ')[1].slice(0, -1)
     assert.deepEqual(JSON.parse(readFileSync(join(ROOT, log))), [box, join(ROOT, 'games/sword_hit/assets'), null, null, ROOT])
   }
-  await assert.rejects(OPS.types.run(ctx, args, compile, (name, o) => launch(name, { ...o, args: ['-e', 'process.exit(1)'] })), /stopped at once/)
+  await assert.rejects(OPS.types.run(ctx, args, compile, (name, o) => launch(name, { ...o, args: ['-e', 'process.exit(1)'] })), /stopped during startup/)
+  await assert.rejects(OPS.types.run(ctx, args, compile, (name, o) => launch(name, { ...o, args: ['-e', ''] })), /without reporting/)
   for (const bad of [{ round: '' }, { round: '../starter' }, { timeout: 0 }, { choose: 'moods' }])
     await assert.rejects(OPS.types.run(ctx, { ...args, ...bad }, compile, start), /game name|no game/)
+})
+test('play checks the package, other copies, missing programs and a delayed startup failure', async t => {
+  const { dir, put } = game(t), ctx = { session: new Session('types-fail-' + process.pid) }
+  t.after(() => rmSync(ctx.session.dir, { recursive: true, force: true }))
+  const args = { action: 'play', round: 'sword_hit', game: dir }
+  await assert.rejects(OPS.types.run(ctx, { ...args, round: 'start_third' }, assert.fail), /blood_types.*\n.*kit_types\/README/)
+  put('live.json', { at: Date.now(), game: 'sword_hit' })
+  await assert.rejects(OPS.types.run(ctx, args, assert.fail), /already reporting/)
+  put('live.json', { at: 0, game: 'sword_hit' })
+  await assert.rejects(OPS.types.run(ctx, args, () => join(dir, 'missing.exe')), e => /Could not start.*ENOENT/.test(e.message) && !e.message.includes('round file'))
+  const original = process.env
+  t.after(() => { process.env = original })
+  process.env = { ...original, BONES_HEADLESS: '1', BONES_FRAMES: '' }
+  await assert.rejects(OPS.types.run(ctx, args, () => process.execPath, (name, o) =>
+    launch(name, { ...o, args: ['-e', 'setTimeout(() => { console.log("[bones] missing model"); process.exit(1) }, 1100)'] })), /stopped during startup.*missing model/)
+})
+test('a slow build gets its own time, an old report cannot confirm startup', async t => {
+  const { dir, put } = game(t), ctx = { session: new Session('types-slow-' + process.pid) }
+  t.after(() => rmSync(ctx.session.dir, { recursive: true, force: true }))
+  let now = Date.now(), detached = false
+  t.mock.method(Date, 'now', () => now)
+  put('live.json', { at: now - 9000, game: 'sword_hit' })
+  const build = () => { now += 60000; return 'test' }
+  const start = (name, options) => {
+    assert.ok(options.stays)
+    const child = new EventEmitter()
+    child.unref = () => { detached = true }
+    setTimeout(() => { now += 6000 }, 10)
+    return child
+  }
+  const original = process.env
+  t.after(() => { process.env = original })
+  process.env = { ...original, BONES_HEADLESS: '1', BONES_FRAMES: '' }
+  const r = await OPS.types.run(ctx, { action: 'play', round: 'sword_hit', game: dir }, build, start)
+  assert.equal(r.ok, false)
+  assert.match(r.text, /still starting.*live.json/)
+  assert.ok(detached)
+})
+test('the headless game outlives the play command and reports in before it returns', async t => {
+  const { dir, put, get } = game(t), session = new Session('types-stay-' + process.pid)
+  t.after(() => rmSync(session.dir, { recursive: true, force: true }))
+  // Run the real CLI with a small game in place of the native build.
+  const program = `
+    const fs = require('node:fs'), dir = process.env.BONES_BLOOD_TYPES
+    if (process.env.BONES_HEADLESS !== '1') process.exit(1)
+    setTimeout(() => fs.writeFileSync(dir + '/live.json', JSON.stringify({ game: 'sword_hit', at: Date.now(), pid: process.pid })), 900)
+    const end = Date.now() + 15000
+    setInterval(() => { if (fs.existsSync(dir + '/stop') || Date.now() > end) process.exit() }, 30)
+  `
+  const setup = join(dir, 'game.mjs')
+  writeFileSync(setup, `
+    import { OPS } from '../../tools/agent/ops.mjs'
+    import { launch } from '../../tools/agent/link.mjs'
+    const run = OPS.types.run
+    OPS.types.run = (ctx, args) => run(ctx, args, () => process.execPath,
+      (name, options) => launch(name, { ...options, args: ['-e', ${JSON.stringify(program)}] }))
+  `)
+  const result = spawnSync(process.execPath, ['--import', pathToFileURL(setup).href,
+    'tools/bones', 'types', 'play', 'sword_hit', '--game', dir], { cwd: ROOT, encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, BONES_SESSION: session.name, BONES_HEADLESS: '1', BONES_FRAMES: '' } })
+  let pid
+  try {
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    assert.match(result.stdout, /started with/)
+    pid = get('live.json').pid
+    await sleep(100)
+    assert.ok(alive(pid))
+  } finally {
+    put('stop', '')
+    for (let i = 0; pid && alive(pid) && i < 80; i++) await sleep(25)
+    if (pid) assert.ok(!alive(pid))
+  }
 })
 test('the CLI takes the same lesson and explains how to wait', t => {
   const { round, dir } = game(t)

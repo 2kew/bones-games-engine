@@ -18,21 +18,26 @@ let session = kit_types.Session.open("meadow", || {
 })
 ```
 
-Replace the call to `g.k.begin()` at the top of `frame` and read the dials there.
+The numbers are today's value, the least and the most. See [other kinds of dial](../blood_types/README.md#in-your-game).
+Replace `g.k.begin()` at the top of `frame` and read the dials there.
 
 ```blood
 if !g.session.begin(mut g.k) { return }
 if g.session.on() { g.k.desc.weather.fog = g.session.rules.num("mist") }
 ```
 
-- Just before `show` (also `g.organs.show`) call `g.session.draw(mut g.k)`.
+- Call `g.session.draw(mut g.k)` after the HUD on **every drawn frame**, even when paused.
+  Put it just before `g.k.show`, `g.organs.show`, `g.vox.show`, `g.k.show_flat` or `g.k.open_scene`.
 - After each `frame(mut g)`, in both `main` and `web_frame`, call `g.session.end(mut g.k)`.
   It restores held keys even on frames with no picture and sends the last answer on quit.
-- After `g.k.keep(now.k)` add `g.session = now.session` so rewind keeps the current round.
+- After `g.k.keep(now.k)` add `g.session.keep(mut g.k, move now.session)` so rewind keeps the
+  current round. Set a lamp or song from its dial again after rewind, even if the dial did not change.
 
-Run `tools/bones types play meadow`. During play, `\` opens the panel and frees the mouse.
+Run `node tools/bones types play meadow`. During play, `\` opens the panel and frees the mouse.
+While the game's own page is up (`k.lay_aside(true)`), it keeps the controls. The panel waits.
 On a local web page use [a relay](../../docs/BLOOD_TYPES_PROTOCOL.md#local-web-relay).
-For replay set `moment: true` on the dials and handle `g.session.replay` after `begin`.
+For replay start with `blood_types.BloodTypes { moment: true }`. For example, to let Backspace
+repeat a sound, play it again when `g.session.replay` is true after `begin`.
 
 With `BONES_BLOOD_TYPES` unset there is no panel, dial registration or polling.
 Leave out the session and both dependencies for a smaller release.

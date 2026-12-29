@@ -17,7 +17,7 @@ pub fn main() -> u8 {
             }
             if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) {
                 g.k.keep(now.k)
-                g.session = now.session
+                g.session.keep(mut g.k, move now.session)
             }
         }
         if frames > 0 { app.log("CPU recording: ${total / frames} ns per frame over $frames frames") }

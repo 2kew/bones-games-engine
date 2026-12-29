@@ -20,7 +20,7 @@ Compare it with a longer pause of 200 ms.
 ```
 
 ```sh
-tools/bones types play sword_hit
+node tools/bones types play sword_hit
 ```
 
 Press Space to strike. Press `]` for Heavy, then Backspace to replay the moment.

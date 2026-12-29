@@ -2,6 +2,8 @@
 // in those that it starts: a script runs in the shell of Git for Windows, or with what its first line names. No console window opens. Elsewhere it does nothing.
 import child from 'node:child_process'; import { existsSync, openSync, readSync, closeSync } from 'node:fs'; import { delimiter, isAbsolute, join, resolve } from 'node:path'; import { syncBuiltinESMExports } from 'node:module'; import { pathToFileURL } from 'node:url'
 
+/** `spawn` as Node has it, for the one program that has to go on when this one ends: whatever else Node starts on Windows ends with it, killed or not. */
+export const apart = child.spawn
 if (process.platform === 'win32') {
   const E = process.env, dll = join(import.meta.dirname, '../engine', existsSync(join(import.meta.dirname, '../engine/plat')) ? 'plat' : 'rhi', 'third_party/sdl3/windows/lib'), me = `--import=${pathToFileURL(import.meta.filename)}`
   // Every native program needs SDL3.dll beside it or in PATH.
