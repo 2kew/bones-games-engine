@@ -7,8 +7,11 @@ import { launch } from '../../../tools/browser.mjs'
 const root = resolve('build/web/sword_hit')
 const round = {
   version: 1, id: 'round',
-  parts: [{ id: 'hit', name: 'Hit', dials: ['hitstop_ms', 'sound'] }],
-  takes: [{ id: 'hold', name: 'Hold', set: { hitstop_ms: 100, sound: 'metal' } }]
+  parts: [
+    { id: 'hit', name: 'Hit', dials: ['hitstop_ms', 'sound'] },
+    { id: 'light', name: 'Light', dials: ['sun_height', 'sun_side', 'lamp'] }
+  ],
+  takes: [{ id: 'hold', name: 'Hold', set: { hitstop_ms: 100, sound: 'metal', sun_height: 40, sun_side: 22, lamp: 1 } }]
 }
 const browser = await launch(false, ['--mute-audio'])
 try {
@@ -30,8 +33,11 @@ try {
     if (relative(root, file).startsWith('..')) return route.abort()
     await route.fulfill({ path: file }).catch(() => route.fulfill({ status: 404 }))
   })
-  await page.goto('http://127.0.0.1:4747/?BONES_WHOLE=1&BONES_LINK=1&BONES_PAUSED=1&BONES_BLOOD_TYPES=4747')
-  await page.waitForFunction(() => window.bones?.link)
+  const moon = 'sun_height=-14 sun_side=-158 mist=0.03 lamp=0.2'
+  const open = async (more = '') => {
+    await page.goto('http://127.0.0.1:4747/?BONES_WHOLE=1&BONES_LINK=1&BONES_PAUSED=1' + more)
+    await page.waitForFunction(() => window.bones?.link)
+  }
   let seq = 0
   const step = async (ticks, events = '') => {
     const line = ++seq + ' step ' + ticks + ' all ' + events
@@ -47,10 +53,44 @@ try {
     return frame
   }
   const key = code => step(1, '1:' + code + ':0:0 2:' + code + ':0:0')
-  await step(35)
+  // Measure the scene between the health bar and the hints.
+  const brightness = () => page.evaluate(async () => {
+    const { w, h, rgba } = await window.bones.picture()
+    let sum = 0, pixels = 0
+    for (let y = Math.floor(h * 0.13); y < h * 0.85; y++) {
+      for (let x = Math.floor(w * 0.08); x < w * 0.92; x++) {
+        const i = (y * w + x) * 4
+        sum += 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]
+        pixels++
+      }
+    }
+    return sum / pixels
+  })
+  // The light must be right from the first picture, not after the eye has settled.
+  const start = async name => {
+    const seen = []
+    for (const ticks of [1, 1, 8, 20, 30, 60]) {
+      await step(ticks)
+      seen.push(await brightness())
+    }
+    console.log(name + ' at frames 1, 2, 10, 30, 60, 120', seen)
+    assert(seen.every(n => Math.abs(n - seen.at(-1)) < seen.at(-1) * 0.1))
+    return seen.at(-1)
+  }
+  await open()
+  await start('Morning')
+  await open('&BONES_BLOOD_TYPES=4747&BONES_LIGHT=' + encodeURIComponent(moon))
+  const night = await start('Moonlight')
   for (let i = 0; live?.round !== round.id && i < 30; i++) await step(4)
   assert.equal(live?.round, round.id)
-  await key(48) // switch
+  assert.equal(live.dials.sun_height.original, -14)
+  await key(48) // switch to daylight
+  const first = await brightness()
+  await step(119)
+  const day = await brightness()
+  console.log('Daylight at frames 1, 120', first, day)
+  assert(day > night * 1.2)
+  assert(Math.abs(first - day) < day * 0.1)
   await key(44) // strike
   const before = await step(9)
   const at = await step(1)
@@ -76,6 +116,7 @@ try {
   assert.equal(replies[0].note, 'A')
   assert.equal(replies[0].round, round.id)
   assert.equal(replies[0].values.hitstop_ms, 100)
+  assert.equal(replies[0].values.sun_height, 40)
   assert.equal(replies[0].action, 'more')
   // A refusal returns the note. Reopen the panel and send again without retyping.
   await key(49)

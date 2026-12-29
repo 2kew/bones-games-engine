@@ -1,20 +1,79 @@
-/// A low sun behind the pines, and mist for its beams to show in. `world.scene` says where the sun stands:
-/// a beam is the air between two shadows of the trees, so look again after either is moved.
+/// A low sun behind the pines. Keep its angles in world.scene in step with these.
 namespace sword_hit
 
-/// Thick at the ground and gone above the trees. The dust is kept low, or the whole picture turns brown.
-fn morning() -> sky.Weather {
-    sky.Weather { haze: 0.6, fog: 0.026, fog_falloff: 0.13, fog_color: v3(0.95, 0.98, 1.0), ..sky.Weather.MIST }
+/// Sun angles in degrees. Mist and its falloff are per metre.
+@derive(Copy, Eq) struct Light {
+    sun_height: f32 = 14.0, sun_side: f32 = 22.0, clouds: f32 = 0.0, dust: f32 = 0.6
+    mist: f32 = 0.026, mist_fade: f32 = 0.13, mist_warmth: f32 = 0.0
+    contrast: f32 = 1.2, color: f32 = 1.25, warmth: f32 = -0.04, glow: f32 = 0.09, edges: f32 = 0.24
+    lamp: f32 = 1.0, lamp_warmth: f32 = 0.0
 }
-/// Mist takes contrast and colour away. This gives some back.
-fn grade(mut p: gfx.Post) {
-    p.contrast = 1.2
-    p.saturation = 1.25
-    p.temperature = -0.04
-    p.bloom = 0.09
-    p.vignette = 0.24
+
+fn Light.each(mut l: Light, f: |str, mut f32, f32, f32, str, str| -> () from {}) {
+    f("sun_height", mut l.sun_height, -30.0, 70.0, "lower", "higher")
+    f("sun_side", mut l.sun_side, -180.0, 180.0, "", "")
+    f("clouds", mut l.clouds, 0.0, 1.0, "clearer", "cloudier")
+    f("dust", mut l.dust, 0.0, 8.0, "cleaner", "dustier")
+    f("mist", mut l.mist, 0.0, 0.08, "thinner", "thicker")
+    f("mist_fade", mut l.mist_fade, 0.02, 0.4, "taller", "lower")
+    f("mist_warmth", mut l.mist_warmth, -1.0, 1.0, "cooler", "warmer")
+    f("contrast", mut l.contrast, 0.8, 1.6, "softer", "harder")
+    f("color", mut l.color, 0.0, 1.8, "greyer", "richer")
+    f("warmth", mut l.warmth, -1.0, 1.0, "cooler", "warmer")
+    f("glow", mut l.glow, 0.0, 0.3, "less", "more")
+    f("edges", mut l.edges, 0.0, 0.6, "lighter", "darker")
+    f("lamp", mut l.lamp, 0.0, 2.0, "dimmer", "brighter")
+    f("lamp_warmth", mut l.lamp_warmth, -1.0, 1.0, "cooler", "warmer")
 }
-/// The sun is behind the fighters, so a soft lamp beside the camera shows their faces and armour. It goes where they go.
-fn lamp(middle: math.Vec3) -> gfx.Light {
-    gfx.Light { pos: middle.add(v3(-2.2, 3.4, 4.2)), range: 14.0, color: v3(26.0, 28.0, 32.0), shadow: false }
+
+fn Light.read(text: str) -> Light {
+    let l = Light {}
+    for item in text.split(" ") {
+        let pair = item.split("=")
+        if pair.len() != 2 { continue }
+        let .Some(number) = (try std.num.parse_f64(pair[1])).ok() else { continue }
+        let x = number.to_f32()
+        if x.is_finite() {
+            l.each({ name, mut v, lo, hi, _, _ => if name == pair[0] { v = x.clamp(lo, hi) } })
+        }
+    }
+    l
+}
+fn Light.register(l: Light, mut t: blood_types.BloodTypes) {
+    let original = l
+    original.each({ name, mut v, lo, hi, lower, higher =>
+        assert t.number(name, v, .Some(lo), .Some(hi))
+        if !lower.is_empty() { assert t.words(name, lower, higher) }
+    })
+}
+fn Light.current(t: blood_types.BloodTypes) -> Light {
+    let l = Light {}
+    l.each({ name, mut v, _, _, _, _ => v = t.num(name) })
+    l
+}
+
+fn tint(base: math.Vec3, cool: math.Vec3, warm: math.Vec3, amount: f32) -> math.Vec3 {
+    let end = if amount < 0.0 { cool } else { warm }
+    if amount.abs() == 1.0 { end } else { base.mix(end, amount.abs()) }
+}
+fn Light.weather(l: Light) -> sky.Weather {
+    let w = sky.Weather.MIST
+    w.low.cover = l.clouds
+    w.haze = l.dust
+    w.fog = l.mist
+    w.fog_falloff = l.mist_fade
+    w.fog_color = tint(v3(0.95, 0.98, 1.0), v3(0.75, 0.9, 1.0), v3(1.0, 0.5, 0.4), l.mist_warmth)
+    w
+}
+fn Light.grade(l: Light, mut p: gfx.Post) {
+    p.contrast = l.contrast
+    p.saturation = l.color
+    p.temperature = l.warmth
+    p.bloom = l.glow
+    p.vignette = l.edges
+}
+/// A soft lamp beside the camera shows the fighters' faces and armour. It goes where they go.
+fn Light.fill(l: Light, middle: math.Vec3) -> gfx.Light {
+    let color = tint(v3(26.0, 28.0, 32.0), v3(18.0, 27.0, 42.0), v3(36.0, 24.0, 12.0), l.lamp_warmth)
+    gfx.Light { pos: middle.add(v3(-2.2, 3.4, 4.2)), range: 14.0, color: color.scale(l.lamp), shadow: false }
 }

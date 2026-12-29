@@ -3,6 +3,7 @@ Package {
     name: "sword_hit"
     entry: "sword_hit.main"
     caps: [.Scheduler]
+    test_caps: [.Fs]
     deps: [
         Dep { name: "blood_types" }
         Dep { name: "kit", caps: [.Scheduler] }, Dep { name: "logic", caps: [.Scheduler] }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "par", caps: [.Scheduler] }

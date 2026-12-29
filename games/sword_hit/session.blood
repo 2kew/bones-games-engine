@@ -8,10 +8,21 @@ struct Session {
     refused: bool = false
     reload: bool = false
 }
-fn Session.open(f: Feel) -> Session needs { plat.Plat } {
+fn Session.open(f: Feel, light: Light) -> Session needs { plat.Plat } {
     let files = blood_types.Files.open()
     let rules = if files.on { f.dials() } else { blood_types.BloodTypes {} }
-    Session { files, rules, panel: blood_types.Overlay.new() }
+    if files.on { light.register(mut rules) }
+    let s = Session { files, rules, panel: blood_types.Overlay.new() }
+    // Give a local save and its round a chance to set the light before the first picture.
+    if s.files.on && plat.Plat.is_web() == 0 {
+        let until = plat.Plat.now_ms() + 50.0
+        while plat.Plat.now_ms() < until {
+            s.poll(plat.Plat.now_ms().to_u64())
+            if s.files.startup { break }
+            plat.Plat.rest(1000)
+        }
+    }
+    s
 }
 // A relay may answer after the player has already started another note.
 fn Session.recover(mut s: Session) {
@@ -76,6 +87,13 @@ fn Game.compare(mut g: Game, mut pad: logic.Pad) -> bool needs { plat.Plat } {
         }
     }
     g.feel = Feel.current(g.session.rules)
+    let light = Light.current(g.session.rules)
+    if light != g.light {
+        // Judge the new light at once, without the old exposure or clouds.
+        g.k.frame.renew()
+        for air in mut g.k.air { air.renew() }
+        g.light = light
+    }
     if g.session.files.due(now, g.session.rules.revision) {
         let at = g.session.files.time()
         g.session.files.live(g.session.rules.live(GAME, at), now, g.session.rules.revision)

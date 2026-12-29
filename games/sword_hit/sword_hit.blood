@@ -4,6 +4,7 @@ namespace sword_hit
 pub struct Game {
     pub k: kit.Kit
     pub feel: Feel
+    light: Light
     session: Session
     level: kit.Level
     side: bool
@@ -17,12 +18,11 @@ pub struct Game {
 pub fn init() -> Game needs { rhi.Host, plat.Plat } fails { cast.Bad } {
     let k = kit.Kit.open(kit.KitDesc {
         title: "Sword Hit", assets: "games/sword_hit/assets", theme: "Midnight", letters: "carved"
-        mouse_look: false, touch_controls: false, weather: morning()
+        mouse_look: false, touch_controls: false
     })
     k.bind("strike", "Strike", app.KEY_SPACE, kit.PAD_A)
     k.bind("reset", "Back to the start", app.KEY_R, kit.PAD_Y)
     k.settings.shakes = true
-    grade(mut k.frame.post)
     k.ready()
     teach(mut k)
     let level = kit.Level.open(k, "world")
@@ -36,9 +36,10 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } fails { cast.Bad } {
     let fight = first.clone()
     let spark = k.batch.add_mesh(geo.box(math.Vec3.ONE), geo.Material { emissive: v3(8.0, 1.9, 0.08), casts: false })
     let feel = Feel.read(app.env("BONES_FEEL") ?? "")
+    let light = Light.read(app.env("BONES_LIGHT") ?? "")
     k.start()
-    let session = Session.open(feel)
-    Game { k, level, first, fight, spark, feel, session, side: app.env("BONES_SIDE") == .Some("1") }
+    let session = Session.open(feel, light)
+    Game { k, level, first, fight, spark, feel, light, session, side: app.env("BONES_SIDE") == .Some("1") }
 }
 
 /// Restore the two actors, including their cloth, hand poses and walk phases.
@@ -136,7 +137,13 @@ pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
 }
 fn Game.play_frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     g.k.pads_page()
-    if g.level.follow(mut g.k) || g.k.starting() { g.moment() }
+    let stands = g.level.follow(mut g.k)
+    if stands {
+        // In a browser the scene comes later than the sky. Judge the light anew once it stands.
+        g.k.frame.renew()
+        for air in mut g.k.air { air.renew() }
+    }
+    if stands || g.k.starting() { g.moment() }
     let sword = g.level.model("sword.glb")
     if g.level.ready && !(g.session.files.on && g.session.panel.replay) {
         if g.k.playing() && g.k.clicked() { g.clicked = true }
@@ -161,7 +168,12 @@ fn Game.play_frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     g.k.agent.goal("fall", g.fight.health == 0)
     if !g.k.drawing() { return }
     g.level.draw(mut g.k)
-    g.k.light(lamp(picture.middle))
+    // Set exposure for this sun from the first frame, even while the scene loads.
+    g.k.desc.sun = g.light.sun_height
+    g.k.desc.bearing = g.light.sun_side
+    g.k.desc.weather = g.light.weather()
+    g.light.grade(mut g.k.frame.post)
+    g.k.light(g.light.fill(picture.middle))
     if g.level.ready {
         let player = g.fight.hero.actor.models[0]
         if sword is .Some(id) {

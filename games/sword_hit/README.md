@@ -5,9 +5,13 @@ blows without blocking or striking back. Land four blows and he drops it
 as he falls. He disappears while lying on the ground. The next knight
 starts farther away and walks into reach with his sword held low.
 
-It is a misty morning. The sun stands low behind the pines and shines
-through the gaps between them. To change the light, turn the sun in
-`assets/world.scene` and set the mist in `light.blood`.
+The morning sun shines through the pines. Try moonlight with
+`BONES_LIGHT="sun_height=-14 sun_side=-158 mist=0.03 lamp=0.2"`.
+Blood Types takes that light as Original. Switch the sun, mist, colours
+and lamp while you fight. The names and limits are in `light.blood`.
+For a lasting change, set the defaults there.
+Keep the sun's height and azimuth in `assets/world.scene` in step with
+`sun_height` and `sun_side`.
 
 Space, left click or pad A swings. Tap twice to queue a second blow. Move with WASD
 or the left stick. R or pad Y puts both fighters back at the start.
