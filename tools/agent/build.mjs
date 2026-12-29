@@ -63,10 +63,10 @@ export async function lint(ctx, pkg) {
 }
 
 /// Changes whenever a file that can matter to a build of `g` changes. With `whole` it is made of what the files hold, else of their times and sizes: a few milliseconds less, but
-/// another one after every checkout, merge or `touch`.
-function stamp(g, whole) {
+/// another one after every checkout, merge or `touch`. `.takes` is what a game writes while it runs, not source.
+export function stamp(g, whole) {
   const h = createHash('sha256'), add = f => { if (whole) { const b = readFileSync(f); h.update(`${rel(f)}:${b.length}\n`).update(b) } else { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) } }
-  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
+  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party' && e.name !== '.takes') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
   for (const d of ['engine', 'organs', join('games', g)]) if (existsSync(join(ROOT, d))) walk(join(ROOT, d)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs', 'tools/web-version.mjs']) add(join(ROOT, f)); return h.digest('hex')
 }
 /// Where a program is started from. macOS keeps compiled shaders between runs only for programs with a bundle identity;
@@ -95,7 +95,7 @@ export async function build(ctx, g, web) {
     rmSync(mark, { force: true }); tell()
     if (!web) {
       const r = await alone(() => { begun = true; return exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx) }, ctx.signal)
-      if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
+      if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`, WIN && there && /errno 13\b/.test(r.all) ? `the code changed, and Windows cannot replace a program that runs: close ${g}, then try again` : undefined)
       return keep()
     }
     const r = await alone(() => { begun = true; return exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx) }, ctx.signal)

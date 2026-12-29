@@ -44,7 +44,8 @@ tools/bones types push build/light.json --game games/sword_hit
 tools/bones types wait --game games/sword_hit
 ```
 
-Look at the sheet before pushing. Try `--play "press Space" --frame 15` for a hit.
+Look at the sheet before pushing. On Windows, close the game first if you changed
+its code. Try `--play "press Space" --frame 15` for a hit.
 Push gives a fresh id. Tell the player the names, `[` and `]` to switch and `\` to
 open. Away? The round waits in `.takes`. Leave `node tools/bones types play GAME`
 with their game name. Read all answers before acting.

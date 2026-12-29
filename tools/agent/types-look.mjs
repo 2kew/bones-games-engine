@@ -66,7 +66,7 @@ export async function look(ctx, args, round, lesson, build, capture = shoot) {
         (small ? ' Warning: almost nothing changes here.' : ''))
       warned ||= small
     }
-    if (warned) lines.push('Turn it up until a beginner sees it at once, or use --play to film the moment it shows. Sound and feel may not show in a picture.')
+    if (warned) lines.push('Turn it up until a beginner sees it at once, or use --play to film the moment it shows. A small spot can be clear all the same: look at the sheet. Sound and feel may not show in a picture.')
     labels.set('original', 'O - Original')
     save(out, sheet([...pictures.values()], [...labels.values()], 640))
     return { text: lines.join('\n'), images: [out] }

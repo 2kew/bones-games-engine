@@ -7,6 +7,7 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
+import { stamp } from '../build.mjs'
 import { ROOT, Session, alive, sleep } from '../core.mjs'
 import { launch } from '../link.mjs'
 import { serve } from '../mcp.mjs'
@@ -491,6 +492,49 @@ test('look uses private copies and one build, compares along the lesson and warn
   args.file = round
   assert.match((await run()).text, /B - God rays against C - Backlight/)
   assert.deepEqual(snapshot(), before)
+})
+test('look holds each version against the nearest one the player has seen', async t => {
+  const { dir, put } = game(t), session = new Session('types-near-' + process.pid)
+  t.after(() => rmSync(session.dir, { recursive: true, force: true }))
+  const originals = { ...sun, mist: { original: 0.02 } }
+  put('live.json', { game: 'sword_hit', at: 1, dials: originals })
+  const against = async r => {
+    put('round.json', r)
+    const result = await OPS.types.run({ session }, { action: 'look', round: 'sword_hit', game: dir }, () => 'test', (ctx, game, o) => {
+      const live = join(o.env.BONES_BLOOD_TYPES, 'live.json')
+      writeFileSync(live, JSON.stringify({ ...JSON.parse(readFileSync(live)), dials: originals }))
+      save(o.shot, { w: 2, h: 2, px: Buffer.alloc(16) })
+    })
+    return [...result.text.matchAll(/^([ABCD]) - .* against (\w)/gm)].map(m => m[1] + m[2]).join(' ')
+  }
+  // The answer to "more" starts from the player's values, alone or followed by others.
+  const r = lesson(), [plain, fog, back, both] = r.takes
+  r.base = { mist: 0.045 }
+  r.takes = [{ ...fog, set: { mist: 0.0455 } }]
+  assert.equal(await against(r), 'AY')
+  r.takes = [r.takes[0], { ...back, set: { mist: 0.0455, sun_height: 14, sun_side: 22 } }]
+  assert.equal(await against(r), 'AY BA')
+  // A plain A that repeats the base shows how far the lesson starts from Original.
+  r.base = lesson().base
+  r.takes = [plain, fog, back, both]
+  assert.equal(await against(r), 'AO BA CA DB')
+  // Both together is one step from Original as well. The version before it says more.
+  delete r.base
+  const set = { mist: 0.045, ...Object.fromEntries(Object.entries(sun).map(([d, v]) => [d, v.original])) }
+  r.takes = [{ ...plain, set: lesson().base }, { ...fog, set: { ...lesson().base, mist: 0.045 } }, { ...both, set }]
+  assert.equal(await against(r), 'AO BA CB')
+})
+test('what a running game writes asks for no new build', t => {
+  const { dir, put } = game(t), name = '../' + dir.slice(ROOT.length + 1)
+  const source = join(dir, 'main.blood')
+  writeFileSync(source, 'one')
+  for (const whole of [false, true]) {
+    const before = stamp(name, whole)
+    put('live.json', { at: Math.random() })
+    assert.equal(stamp(name, whole), before)
+    writeFileSync(source, 'another ' + whole)
+    assert.notEqual(stamp(name, whole), before)
+  }
 })
 test('look explains identical pictures and refuses an unconfirmed version or a bad frame', async t => {
   const { dir, put } = game(t), session = new Session('types-still-' + process.pid)
