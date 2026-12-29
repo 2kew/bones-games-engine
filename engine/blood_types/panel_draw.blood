@@ -168,7 +168,8 @@ fn Overlay.strip_text(o: Overlay, p: Panel, touch: bool) -> str {
     if !status.is_empty() { return status }
     if p.original && p.keeps() > 0 { return "Your changes come back when you switch." }
     if p.mix() { return if p.all_set() { ALL_SET } else { "${p.active()}. ${p.say()}" } }
-    if o.card <= 0.0 { return "" }
+    // What a version shows stays readable for as long as it plays: that is how its name is learned.
+    if o.card <= 0.0 && (p.original || p.slots.is_empty()) { return "" }
     if p.slots.is_empty() { "Nothing to switch yet. Say what feels wrong." } else { p.say() }
 }
 // Input can arrive before any draw. Walk the same controls without a font or a canvas.

@@ -45,6 +45,16 @@ test "panel keys switch keep nudge and replay, and can move" {
     o.tap(mut t, app.KEY_Q)
     assert o.open && !o.replay
 }
+test "what a version shows stays on the bar while it plays" {
+    let t = panel_round()
+    let o = Overlay.new()
+    o.tap(mut t, 48)
+    o.card = 0.0
+    assert o.strip_text(t.panel(), false) == "A solid hit"
+    o.tap(mut t, 47)
+    o.card = 0.0
+    assert t.panel().original && o.strip_text(t.panel(), false) == ""
+}
 test "closing key, text, raw events and holds belong to the panel through release" {
     let t = panel_round()
     let o = Overlay.new()
