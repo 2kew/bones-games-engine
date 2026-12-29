@@ -10,12 +10,13 @@ an agent can write it in a text editor.
 ## A first round
 
 From the repository root, make a directory called `.takes` and save this as
-`.takes/round.json`. It gives the sword one new pause on contact.
+`.takes/round.json`. Sword Hit already pauses for 70 ms on contact.
+Compare it with a longer pause of 200 ms.
 
 ```json
 {"version":1,"id":"first",
  "parts":[{"id":"pause","name":"Pause","term":"hitstop","notice":"Watch the blade when it lands.","dials":["hitstop_ms"]}],
- "takes":[{"id":"heavy","name":"Heavy","say":"The fighters freeze for a tenth of a second at contact.","set":{"hitstop_ms":100}}]}
+ "takes":[{"id":"heavy","name":"Heavy","say":"Watch the blade stop for longer on contact, a fifth of a second.","set":{"hitstop_ms":200}}]}
 ```
 
 ```sh
@@ -26,7 +27,7 @@ BONES_BLOOD_TYPES=.takes build/sword_hit
 Press Space to strike. Press `]` for Heavy, then Backspace to replay the moment.
 Switch again for Original and listen for the hit as you watch the pause. Switch back to Heavy.
 Open the panel with `\` and press **Choose A**. Read the last line of
-`.takes/replies.jsonl`. Its `values` give `hitstop_ms` as 100. To try another
+`.takes/replies.jsonl`. Its `values` give `hitstop_ms` as 200. To try another
 pause, change the number and give the round a new id. Without a round you can
 still open the panel and send a note.
 

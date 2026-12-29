@@ -2,9 +2,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { ROOT } from '../core.mjs'
+import { serve } from '../mcp.mjs'
 import { OPS } from '../ops.mjs'
 
 const example = file => JSON.parse(readFileSync(join(ROOT, file), 'utf8').split('```json')[1].split('```')[0])
@@ -37,12 +39,60 @@ function game(t) {
 }
 
 test('the lesson and both Sword Hit examples pass. Whole moods explain what to split', async t => {
-  const { check } = game(t)
+  const { check, put } = game(t)
+  put('live.json', { at: 0, dials: { hitstop_ms: { original: 70, type: 'number', min: 0, max: 300 } } })
   for (const file of ['skills/bones/references/blood-types.md', 'docs/BLOOD_TYPES.md', 'engine/blood_types/README.md'])
     assert.match((await check(example(file))).text, /passed/)
   const r = moods()
   delete r.parts[1].term
-  await assert.rejects(check(r), /term[\s\S]*Moonlight.*Fog in the air.*Sun behind the trees[\s\S]*Lost in the fog[\s\S]*volumetric fog.*backlight.*god rays/)
+  await assert.rejects(check(r), /term[\s\S]*Moonlight.*Fog in the air.*Sun behind the trees[\s\S]*Lost in the fog[\s\S]*Try "Fog in the air" alone, "Sun behind the trees" alone/)
+})
+test('a lone version needs one named change from Original or the supplied base', async t => {
+  const { check, put } = game(t), r = example('docs/BLOOD_TYPES.md')
+  await assert.rejects(check(r), /Original values.*hitstop_ms.*unknown[\s\S]+start the game.*--game/)
+  put('replies.jsonl', { ...answer(1), originals: { hitstop_ms: 70 } })
+  await check(r)
+  delete r.parts[0].term
+  await assert.rejects(check(r), /Pause.*term/)
+  await assert.rejects(check(r, 'Finished looks'), /Pause.*term/)
+  r.takes[0].set.hitstop_ms = 70
+  await assert.rejects(check(r), /Heavy.*same as.*Original/)
+  const light = lesson()
+  light.takes = [light.takes[3]]
+  await assert.rejects(check(light), /God rays.*Fog in the air.*Sun behind the trees.*base/)
+  light.takes[0].set.mist = 0
+  await check(light)
+  light.takes[0].set = { ...light.base }
+  await assert.rejects(check(light), /same as.*base/)
+})
+test('a player can reach each version from What you had, even if the versions differ in two parts', async t => {
+  const { check, put } = game(t), r = lesson()
+  put('live.json', { at: 0, dials: { mist: { original: 0.02 }, sun_height: { original: 25 }, sun_side: { original: 50 } } })
+  r.takes = [r.takes[1], r.takes[2]]
+  await check(r)
+  r.takes[1].set = { ...r.base }
+  await assert.rejects(check(r), /Backlight.*same as.*base/)
+})
+test('copies of another version or Original add nothing, even next to a reachable version', async t => {
+  const { check, put } = game(t), r = lesson()
+  await check(r) // A may repeat the explicit base in a lesson.
+  r.takes[2].set = { ...r.base, mist: 0.045 }
+  for (const reason of [undefined, 'Finished looks']) await assert.rejects(check(r, reason), /Backlight.*same as.*Volumetric fog/)
+  const g = lesson()
+  delete g.base
+  put('live.json', { at: 0, dials: { mist: { original: 0.045 } } })
+  await assert.rejects(check(g), /Volumetric fog.*same as.*Original/)
+  g.takes.reverse()
+  g.takes = g.takes.slice(2)
+  await assert.rejects(check(g), /Volumetric fog.*same as.*Original/)
+})
+test('the advice names this round’s techniques. One technique may have many dials', async t => {
+  const { check } = game(t), r = moods()
+  r.parts[0].name = 'Hit sound'
+  r.parts[1].name = 'Pause'
+  await assert.rejects(check(r), /Try "Hit sound" alone, "Pause" alone.*\nOne part is one technique.*Do not merge/)
+  r.parts = [{ ...r.parts[0], dials: r.parts.flatMap(p => p.dials) }]
+  await check(r)
 })
 test('say and term are required independently, even for a player choosing finished looks', async t => {
   const { check } = game(t)
@@ -92,6 +142,17 @@ test('round limits include duplicate JSON fields, plain text, nesting and byte s
     { ...r, base: { mist: 1e39 } }, { ...r, parts: [] }, { ...r, takes: [{ ...r.takes[0], set: { outside: 1 } }] }
   ]) await assert.rejects(check(invalid, 'Whole looks'), /cannot offer[\s\S]*Do:/)
   await check(text.padEnd(65536))
+  await check('\ufeff' + text)
+})
+test('a restart can change stale limits, but a game still running enforces its limits', async t => {
+  const { check, put } = game(t), r = lesson()
+  const dials = { mist: { type: 'number', original: 0.02, max: 0.03 } }
+  put('live.json', { at: 0, dials })
+  await assert.rejects(check(r), /at most 0.03/)
+  r.restart = true
+  await check(r)
+  put('live.json', { at: Date.now(), dials })
+  await assert.rejects(check(r), /at most 0.03/)
 })
 test('check dial types, limits and played values, including rounded counts and colours', async t => {
   const { put, check } = game(t)
@@ -163,6 +224,98 @@ test('wait prints one reply before acknowledging it. A torn line neither swallow
   assert.equal(next.status, 0, next.stderr)
   assert.match(next.stdout, /Answer 3.*original/)
   assert.equal(get('cursor.json').seq, 3)
+})
+test('warn before acting on an older answer. Name the technique and the player’s base', async t => {
+  const { put, wait } = game(t)
+  put('round.json', { ...lesson(), id: 'r8' })
+  put('replies.jsonl', [answer(1), answer(2, 'none'), { ...answer(3), mix: { fog: 'yours' } }].map(a => JSON.stringify(a)).join('\n'))
+  const first = await wait()
+  assert.match(first.text, /^2 newer answers are waiting.*before you act[\s\S]*newer round.*r8[\s\S]*Build in/)
+  await first.afterPrint()
+  const second = await wait()
+  assert.match(second.text, /^1 newer answer is waiting[\s\S]*Keep the original/)
+  await second.afterPrint()
+  put('round.json', { ...lesson(), id: 'r7' })
+  const last = await wait()
+  assert.match(last.text, /^Answer 3[\s\S]*Fog in the air \(volumetric fog\) from what they had/)
+})
+test('wait explains a timeout using the current round and the game heartbeat', async t => {
+  const { put, wait } = game(t)
+  assert.match((await wait()).text, /No such folder/)
+  put('round.json', { id: 'r4' })
+  const error = { round: 'r4', reason: 'Unknown dial.' }
+  put('live.json', { at: 0, error })
+  assert.match((await wait()).text, /No game/)
+  for (const [state, why] of [[{ error }, /refused.*Unknown dial/], [{ needs_restart: 'r4' }, /needs a restart/],
+    [{ error: { ...error, round: 'r3' } }, /not confirmed round r4/], [{ round: 'r4' }, /No answer yet/]]) {
+    put('live.json', { at: Date.now(), ...state })
+    const result = await wait()
+    assert.equal(result.ok, false)
+    assert.match(result.text, why)
+  }
+})
+test('wait retries brief file conflicts while reading and acknowledging an answer', async t => {
+  const { put, get, wait } = game(t)
+  put('replies.jsonl', answer(1))
+  for (const [method, file] of [['readFileSync', 'replies.jsonl'], ['renameSync', 'cursor.json']]) {
+    const real = fs[method], codes = ['EPERM', 'EACCES', 'EBUSY']
+    t.mock.method(fs, method, (...args) => {
+      if (codes.length && args.some(arg => String(arg).endsWith(file))) throw Object.assign(new Error('held'), { code: codes.pop() })
+      return real(...args)
+    })
+    t.after(() => assert.equal(codes.length, 0))
+  }
+  const reply = await wait()
+  assert.match(reply.text, /Answer 1/)
+  await reply.afterPrint()
+  assert.equal(get('cursor.json').seq, 1)
+})
+test('a seq-only cursor looks for its exact line. Odd replies cannot block later answers', async t => {
+  const { put, wait } = game(t)
+  put('replies.jsonl', [{ ...answer(1, 'more'), round: null, note: 5 }, { ...answer(2), kept: 1 },
+    { ...answer(4, 'more'), round: null }].map(a => JSON.stringify(a)).join('\n'))
+  put('cursor.json', { seq: 2 })
+  assert.match((await wait()).text, /Answer 4.*first round/)
+  put('cursor.json', { seq: 3 })
+  const a = await wait()
+  assert.match(a.text, /Answer 2/)
+  await a.afterPrint()
+  assert.match((await wait()).text, /Answer 4/)
+})
+test('MCP acknowledges only after successful output', { timeout: 5000 }, async t => {
+  const { dir, box, put, get } = game(t)
+  put('replies.jsonl', answer(1))
+  const input = new PassThrough(), output = new PassThrough(), done = serve(input, output)
+  t.after(() => { input.end(); return done })
+  function ask(id, method, params) {
+    return new Promise(resolve => {
+      output.write = (line, sent) => resolve({ ...JSON.parse(line).result, sent })
+      input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  }
+  await ask(1, 'initialize', {})
+  const call = { name: 'types', arguments: { action: 'wait', game: dir, timeout: 0 } }
+  const failed = await ask(2, 'tools/call', call)
+  assert.match(failed.content[0].text, /Answer 1/)
+  failed.sent(new Error('closed'))
+  const again = await ask(3, 'tools/call', call)
+  assert.match(again.content[0].text, /Answer 1/)
+  assert.equal(existsSync(join(box, 'cursor.json')), false)
+  const rename = fs.renameSync
+  await new Promise(resolve => {
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to)
+      if (to === join(box, 'cursor.json')) resolve()
+    })
+    again.sent()
+  })
+  assert.equal(get('cursor.json').seq, 1)
+})
+test('suggested commands quote paths literally in both shells', async t => {
+  const { run, dir } = game(t)
+  const { text } = await run('push', lesson(), { game: join(dir, "it's $HOME") })
+  assert.ok(text.includes(`it'"'"'s $HOME'`))
+  assert.ok(text.includes("it''s $HOME'"))
 })
 test('the CLI takes the same lesson and explains how to wait', t => {
   const { round, dir } = game(t)

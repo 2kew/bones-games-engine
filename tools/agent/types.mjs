@@ -1,5 +1,5 @@
 // The same file and limits as engine/blood_types/round.blood, then the lesson.
-import { readFileSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { inside, lock, Refusal, rel, sleep } from './core.mjs'
 
@@ -15,7 +15,7 @@ function parse(bytes) {
   size(bytes.length)
   let text, round, last
   try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     round = JSON.parse(text)
   } catch (e) { bad(`Broken round file (${e.message}).`, 'save one complete JSON object as UTF-8') }
   // JSON.parse keeps only the last of two fields with the same name. Check the original tokens too.
@@ -110,68 +110,101 @@ function validate(r, live) {
 
 function teach({ parts, takes, base }, live, last, choose) {
   const problems = [], first = takes[0], original = { name: 'Original' }
+  const keys = Object.keys(base ?? {}), start = keys.length ? { name: 'What you had (base)' } : original
+  const single = takes.length === 1
   function value(t, d) {
-    const def = own(live?.dials, d), start = def?.original ?? own(last?.originals, d)
-    const v = t === original ? start : own(t.set, d) ?? own(base, d) ?? start
+    const def = own(live?.dials, d), initial = def?.original ?? own(last?.originals, d)
+    const v = t === original ? initial : own(t.set, d) ?? own(base, d) ?? initial
     if (typeof v === 'number') return Math.fround(def?.whole ? Math.sign(v) * Math.round(Math.abs(v)) : v)
-    return def?.type === 'color' ? v?.toLowerCase() : v
+    return def?.type === 'color' && typeof v === 'string' ? v.toLowerCase() : v
   }
   const changes = (a, b) => parts.filter(p => p.dials.some(d => value(a, d) !== value(b, d)))
+  if (single) {
+    const unknown = Object.keys(first.set).filter(d => value(start, d) === undefined)
+    if (unknown.length) throw new Refusal(`Original values for ${unknown.join(', ')} are unknown. I cannot tell what the player would notice.`,
+      'start the game with BONES_BLOOD_TYPES set, then check again with --game DIR')
+  }
   for (const t of takes) if (!t.say) problems.push(`"${t.name}" has no say. Tell the player what to watch, hear or feel when they switch.`)
-  const changed = new Set(takes.flatMap(t => changes(first, t)))
+  const changed = new Set(takes.flatMap(t => changes(single ? start : first, t)))
   for (const p of changed) if (!p.term) problems.push(`"${p.name}" changes without a term. Give it its real name in term so the player can ask for it again.`)
+
+  // A base change outside the parts prevents a direct comparison with Original.
+  const listed = new Set(parts.flatMap(p => p.dials))
+  const anchors = start === original ? [] : [start]
+  if (keys.every(d => listed.has(d) || value(start, d) === value(original, d))) anchors.push(original)
+  const seen = [...anchors]
+  for (const t of takes) {
+    // A plain A can repeat Y so the player can compare A/B/C/D in order, as in the guide.
+    // A lone version must teach a change, and Original already has its own button.
+    const plain = !single && t === first && start !== original
+    const same = seen.find(s => !(plain && s === start) && !changes(s, t).length)
+    if (same) problems.push(`"${t.name}" plays the same as "${same.name}". The player needs a difference to compare. Change one part or drop it.`)
+    seen.push(t)
+  }
   if (!choose) {
-    // A version can be reached through a later letter. An unlisted base change also rules out a direct step from Original.
-    const reached = [first], remaining = new Set(takes.slice(1))
-    const listed = new Set(parts.flatMap(p => p.dials))
-    if (!Object.keys(base ?? {}).some(d => !listed.has(d) && value(first, d) !== value(original, d))) reached.push(original)
+    // A version can be reached through a later letter. A lone version starts at Y, or O without Y.
+    const reached = single ? [start] : [first, ...anchors], remaining = new Set(single ? takes : takes.slice(1))
     for (const a of reached) for (const b of remaining) if (changes(a, b).length === 1) {
       reached.push(b)
       remaining.delete(b)
     }
+    let example
     for (const t of remaining) {
       const [near, diff] = reached.map(a => [a, changes(a, t)]).sort((a, b) => a[1].length - b[1].length)[0]
-      problems.push(diff.length ? `"${t.name}" changes ${diff.map(p => p.name).join(', ')} together from "${near.name}".` :
-        `"${t.name}" plays the same as "${near.name}". Change one part or drop it.`)
+      if (!diff.length) continue
+      problems.push(`"${t.name}" changes ${diff.map(p => p.name).join(', ')} together from "${near.name}".`)
+      example ??= diff
     }
-    if (remaining.size) problems.push('The player needs to see what each part does. Start plain, change one named part at a time, then combine them. For light, try plain light, volumetric fog alone, backlight alone, then both for god rays.')
+    if (example) problems.push(`The player needs to see what each part does. Start plain and change one named part at a time. Try "${example[0].name}" alone, "${example[1].name}" alone, then both together.`)
   }
-  if (problems.length) throw new Refusal(problems.join('\n'))
+  if (problems.length) throw new Refusal(problems.join('\n') + '\nOne part is one technique. It can use several dials. Do not merge parts to pass.')
 }
 
 const running = live => Math.abs(Date.now() - live?.at) < 6000
-function read(dir, name) {
-  try { return readFileSync(inside(join(dir, name), dir), 'utf8') }
+// Windows can refuse a read or replacement while the game has the file open.
+async function retry(action) {
+  for (let n = 0; ; n++) {
+    try { return action() }
+    catch (e) {
+      if (n >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e
+      await sleep(25)
+    }
+  }
+}
+async function read(dir, name) {
+  try { return await retry(() => fs.readFileSync(inside(join(dir, name), dir), 'utf8')) }
   catch (e) { if (e.code !== 'ENOENT') throw e }
 }
-function json(dir, name) {
-  const text = read(dir, name)
+async function json(dir, name) {
+  const text = await read(dir, name)
   if (text === undefined) return
   try { return JSON.parse(text) }
   catch {
     if (name === 'cursor.json') throw new Refusal('The cursor is damaged. An answer might be lost.', 'restore cursor.json with the last seq you read')
   }
 }
-function write(dir, name, data) {
+async function write(dir, name, data) {
   mkdirSync(dir, { recursive: true })
   const tmp = join(dir, `${name}.${process.pid}.${Date.now()}.tmp`)
   writeFileSync(tmp, data, { flag: 'wx' })
-  try { renameSync(tmp, join(dir, name)) } finally { rmSync(tmp, { force: true }) }
+  try { await retry(() => fs.renameSync(tmp, join(dir, name))) } finally { rmSync(tmp, { force: true }) }
 }
-function replies(dir) {
+async function replies(dir) {
   const answers = []
-  for (const line of (read(dir, 'replies.jsonl') ?? '').split('\n')) {
+  for (const line of (await read(dir, 'replies.jsonl') ?? '').split('\n')) {
     let a
     try { a = JSON.parse(line) } catch { continue } // A torn line must not hide the next answer.
     if (a?.version === 1 && Number.isSafeInteger(a.seq) && a.seq > 0 && ['use', 'none', 'more'].includes(a.action) &&
-        (id(a.round) || a.round === null && a.action === 'more' && a.note?.trim()) && object(a.values)) answers.push(a)
+        (id(a.round) || a.round === null && a.action === 'more' && typeof a.note === 'string' && a.note.trim()) &&
+        object(a.values) && (a.at == null || Number.isSafeInteger(a.at)) && (a.session == null || typeof a.session === 'string')) answers.push(a)
   }
   return answers
 }
 function unread(answers, cursor) {
-  if (cursor?.at === undefined) return answers.find(a => a.seq > (cursor?.seq ?? 0))
-  // A fresh log can start again at 1.
-  return answers[1 + answers.findLastIndex(a => a.seq === cursor.seq && a.at === cursor.at && a.session === cursor.session)]
+  // Even a seq-only cursor names an exact line. A missing line means a new log.
+  const last = answers.findLastIndex(a => a.seq === cursor?.seq &&
+    (cursor.at === undefined || a.at === cursor.at && a.session === cursor.session))
+  return answers.slice(last + 1)
 }
 function nextId(previous, live, answers, cursor, from) {
   let n = 0n
@@ -181,58 +214,78 @@ function nextId(previous, live, answers, cursor, from) {
   }
   return `r${n + 1n}`
 }
-function describe(a, round) {
-  const here = round?.id === a.round, rows = []
-  for (const [part, take] of Object.entries(a.mix ?? {})) {
-    const name = here && round.parts?.find(p => p.id === part)?.name || part
-    const source = here && round.takes?.find(t => t.id === take)?.name || take
+function describe(a, round, newer) {
+  const here = round?.id === a.round, rows = [], warnings = []
+  if (newer) warnings.push(`${newer} newer ${newer === 1 ? 'answer is waiting. Read it' : 'answers are waiting. Read them'} before you act.`)
+  if (round?.id && !here) warnings.push(`A newer round (${round.id}) was sent since this answer. Check it before you act.`)
+  for (const [part, take] of Object.entries(object(a.mix) ? a.mix : {})) {
+    if (typeof take !== 'string') continue
+    const p = here && Array.isArray(round.parts) && round.parts.find(p => p?.id === part)
+    const name = (p?.name || part) + (p?.term && p.term !== p.name ? ` (${p.term})` : '')
+    const source = take === 'yours' ? 'what they had' : take === 'original' ? 'Original' :
+      here && Array.isArray(round.takes) && round.takes.find(t => t?.id === take)?.name || take
     const amount = own(a.amount, part)
-    rows.push(`${name} from ${source}${amount ? ' × ' + amount : ''}${a.kept?.includes(part) ? ' (kept)' : ''}`)
+    rows.push(`${name} from ${source}${Number.isFinite(amount) ? ' × ' + amount : ''}${Array.isArray(a.kept) && a.kept.includes(part) ? ' (kept)' : ''}`)
   }
   const action = a.action === 'use' ? 'Build in the chosen values.' : a.action === 'none' ? 'Keep the original game.' :
     a.round ? 'Send another round with these values as the base.' : 'The player wants a first round.'
-  return [`Answer ${a.seq}${a.round ? ' to ' + a.round : ''}${a.blind ? ' (blind)' : ''}. ${action}`, ...rows,
+  return [...warnings, `Answer ${a.seq}${a.round ? ' to ' + a.round : ''}${a.blind ? ' (blind)' : ''}. ${action}`, ...rows,
     `Player note: ${JSON.stringify(a.note ?? '')}`, `Exact values: ${JSON.stringify(a.values)}`].join('\n')
+}
+async function status(dir) {
+  if (!existsSync(dir)) return `No such folder: ${rel(dir)}. Check --game or start the game with Blood Types on.`
+  const round = await json(dir, 'round.json'), live = await json(dir, 'live.json')
+  if (!running(live)) return 'No game is reporting in. Start the game with Blood Types on, then wait again.'
+  if (live.error && (!round || !live.error.round || live.error.round === round.id))
+    return `The game refused the round: ${live.error.reason} Fix it and push again.`
+  if (live.needs_restart && (!round || live.needs_restart === round.id))
+    return `Round ${live.needs_restart} needs a restart. Restart the game to load the new dials.`
+  if (round?.id && round.id !== live.round) return `The game has not confirmed round ${round.id}. Check live.json before asking the player to switch.`
+  return 'No answer yet. Wait again when the player has had time to answer.'
 }
 async function wait(dir, timeout, signal) {
   const end = Date.now() + timeout * 1000
   for (;;) {
     if (signal?.aborted) throw new Refusal('Cancelled. The answer stays unread.')
-    const a = unread(replies(dir), json(dir, 'cursor.json'))
+    const pending = unread(await replies(dir), await json(dir, 'cursor.json')), a = pending[0]
     if (a) return {
-      text: describe(a, json(dir, 'round.json')),
-      afterPrint: () => lock('types', () => {
-        const cursor = json(dir, 'cursor.json'), next = unread(replies(dir), cursor)
+      text: describe(a, await json(dir, 'round.json'), pending.length - 1),
+      afterPrint: () => lock('types', async () => {
+        const cursor = await json(dir, 'cursor.json'), [next] = unread(await replies(dir), cursor)
         if (next?.seq !== a.seq || next.at !== a.at || next.session !== a.session) return
         const { seq, at, session } = a
-        write(dir, 'cursor.json', JSON.stringify({ ...cursor, version: 1, seq, at, session }))
+        await write(dir, 'cursor.json', JSON.stringify({ ...cursor, version: 1, seq, at, session }))
       })
     }
-    if (Date.now() >= end) return { ok: false, text: 'No answer yet. Wait again when the player has tried the versions. Their next answer stays on file.' }
+    if (Date.now() >= end) return { ok: false, text: await status(dir) }
     await sleep(Math.min(200, end - Date.now()))
   }
 }
+// Only the apostrophe needs to leave single quotes in Bash. PowerShell doubles it instead.
+const quote = (s, powershell = false) => "'" + s.replaceAll("'", powershell ? "''" : `'"'"'`) + "'"
 async function offer(dir, args, signal) {
-  const { round, choose, action } = args, r = parse(readFileSync(inside(round)))
-  const live = dir && json(dir, 'live.json'), answers = dir ? replies(dir) : []
-  validate(r, live)
+  const { round, choose, action } = args, r = parse(await retry(() => fs.readFileSync(inside(round))))
+  const live = dir && await json(dir, 'live.json'), answers = dir ? await replies(dir) : []
+  const known = r?.restart && !running(live) ? undefined : live
+  validate(r, known)
   teach(r, live, answers.at(-1), choose)
   const mode = choose ? `Finished looks requested: ${choose}.` : 'One named change at a time.'
-  if (action === 'check') return { text: `Round ${r.id} passed. ${mode}${live?.dials ? '' : ' Start the game to check dial types and limits.'}` }
-  const cursor = json(dir, 'cursor.json'), previous = json(dir, 'round.json')
+  if (action === 'check') return { text: `Round ${r.id} passed. ${mode}${known?.dials ? '' : ' Start the game to check dial types and limits.'}` }
+  const cursor = await json(dir, 'cursor.json'), previous = await json(dir, 'round.json')
   r.id = nextId(previous, live, answers, cursor, r.from)
   if (!id(r.id)) bad('No more numbered ids fit.', 'use a new game folder')
   const data = JSON.stringify(r), n = r.id.slice(1)
   size(Buffer.byteLength(data))
   // Reserve the number first. A crash can skip a number but cannot reuse one.
-  write(dir, 'cursor.json', JSON.stringify({ ...cursor, version: 1, lastRound: Number.isSafeInteger(+n) ? +n : n }))
-  write(dir, 'round.json', data)
-  const next = `Run tools/bones types wait --game ${JSON.stringify(args.game)}.`
-  const note = unread(answers, cursor) ? '\nAn earlier answer is still unread. The next wait returns it first.' : ''
+  await write(dir, 'cursor.json', JSON.stringify({ ...cursor, version: 1, lastRound: Number.isSafeInteger(+n) ? +n : n }))
+  await write(dir, 'round.json', data)
+  const next = `Run tools/bones types wait --game ${quote(args.game)}.` +
+    (args.game.includes("'") ? `\nIn PowerShell run node tools/bones types wait --game ${quote(args.game, true)}.` : '')
+  const note = unread(answers, cursor).length ? '\nAn earlier answer is still unread. The next wait returns it first.' : ''
   const result = (text, ok = true) => ({ ok, text: `Round ${r.id} written. ${text}${note}` })
-  if (!running(live)) return result(`No game is reporting in. Start the game with BONES_BLOOD_TYPES=${JSON.stringify(rel(dir))}. ${next}`)
+  if (!running(live)) return result(`No game is reporting in. Start the game with BONES_BLOOD_TYPES=${quote(rel(dir))} (PowerShell: $env:BONES_BLOOD_TYPES = ${quote(rel(dir), true)}). ${next}`)
   for (const end = Date.now() + 5000; Date.now() < end && !signal?.aborted; await sleep(100)) {
-    const now = json(dir, 'live.json')
+    const now = await json(dir, 'live.json')
     if (now?.round === r.id) return result(`The game took it. Ask the player to switch with [ and ]. ${next}`)
     if (now?.needs_restart === r.id) return result(`Restart the game to load the new dials. ${next}`)
     if (now?.error?.round === r.id) return result(`The game refused it: ${now.error.reason} The previous round stays in play. Fix the round and push again.`, false)
