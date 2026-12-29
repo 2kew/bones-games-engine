@@ -9,25 +9,24 @@ an agent can write it in a text editor.
 
 ## A first round
 
-From the repository root, make a directory called `.takes` and save this as
-`.takes/round.json`. Sword Hit already pauses for 70 ms on contact.
+Make a folder called `games/sword_hit/.takes` and save this as
+`games/sword_hit/.takes/round.json`. Sword Hit already pauses for 70 ms on contact.
 Compare it with a longer pause of 200 ms.
 
 ```json
 {"version":1,"id":"first",
  "parts":[{"id":"pause","name":"Pause","term":"hitstop","notice":"Watch the blade when it lands.","dials":["hitstop_ms"]}],
- "takes":[{"id":"heavy","name":"Heavy","say":"Watch the blade stop for longer on contact, a fifth of a second.","set":{"hitstop_ms":200}}]}
+ "takes":[{"id":"heavy","name":"Heavy","say":"Longer hitstop. Watch the blade stop on contact for a fifth of a second.","set":{"hitstop_ms":200}}]}
 ```
 
 ```sh
-tools/blood build sword_hit.main -o build/sword_hit
-BONES_BLOOD_TYPES=.takes build/sword_hit
+tools/bones types play sword_hit
 ```
 
 Press Space to strike. Press `]` for Heavy, then Backspace to replay the moment.
 Switch again for Original and listen for the hit as you watch the pause. Switch back to Heavy.
 Open the panel with `\` and press **Choose A**. Read the last line of
-`.takes/replies.jsonl`. Its `values` give `hitstop_ms` as 200. To try another
+`games/sword_hit/.takes/replies.jsonl`. Its `values` give `hitstop_ms` as 200. To try another
 pause, change the number and give the round a new id. Without a round you can
 still open the panel and send a note.
 
@@ -37,6 +36,21 @@ including the current version. When a new round arrives, the game can hold your
 previous mix until you switch. The old letters no longer apply.
 Try [three versions with parts to keep](../engine/blood_types/README.md#try-a-sword-hit)
 or see the [file and relay protocol](BLOOD_TYPES_PROTOCOL.md).
+
+For the next round, use `tools/bones types push build/round.json --game games/sword_hit`.
+It checks the lesson and gives it a fresh id. Name each technique in a version's
+`name` or `say` as well as in `term`. Name it in your message too. If the player
+is away the round waits in the folder. Leave them the play command above.
+Read their answer with `tools/bones types wait --game games/sword_hit`.
+
+## In a game on kit
+
+[Add a session](../engine/kit_types/README.md). It handles the files, controls,
+panel and replies. Only the game knows what to replay. Set `moment: true` on
+`blood_types.BloodTypes` if you can replay it, then act on `session.replay` after
+`session.begin`. See [Sword Hit](../games/sword_hit/sword_hit.blood).
+
+The rest of this guide explains what the session does for you.
 
 Register the dials once with [the package](../engine/blood_types/README.md#in-your-game).
 Keep its `blood_types.BloodTypes` with the game. Here it is called `t`.

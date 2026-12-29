@@ -4,18 +4,17 @@ Use it for any change to how a game looks, sounds or feels, unless fixing a bug
 or given an exact value. Let the player switch while playing and learn the name
 of what they like. Leave the game as it is until they choose.
 
-Build and start the native game from the checkout. For Sword Hit run
-`tools/blood build sword_hit.main --release -o build/sword_hit`, then
-`BONES_BLOOD_TYPES=.takes build/sword_hit`. On [Windows](../../../docs/WINDOWS.md#build-on-windows-itself)
-use Git Bash, add `.exe` to both paths and copy `engine/plat/third_party/sdl3/windows/lib/SDL3.dll` beside the game.
-Read `.takes/live.json` for dials, originals and limits. No dials yet?
-[Wire the panel into the game](../../../docs/BLOOD_TYPES.md#connecting-a-running-game).
+Run `tools/bones types play GAME`. Read `games/GAME/.takes/live.json` for dials,
+originals and limits. No dials? In a kit game [add a session](../../../engine/kit_types/README.md)
+and read its dials after `session.begin`. [Other games](../../../docs/BLOOD_TYPES.md#connecting-a-running-game).
 
-Start plain. One part is one technique, even if it takes several dials.
+Start plain. If Original is already plain and there is no `base`, begin with
+the first change. One part is one technique, even if it takes several dials.
 Do not merge parts to pass. Give each a familiar `name`, its real `term` and
 a `notice` about what to watch or hear. Change one part from Original, **What
 you had** (`base`), the plain start or a version already within reach. Use
-`say` to point out the difference. The last version can join two effects.
+`say` to point out the difference. Put the `term` in the version's `name` or
+`say` unless another version already does. The last version can join effects.
 
 Save this as `build/light.json` for Sword Hit. Each version starts from `base`.
 A dial left out of both `set` and `base` plays its original value.
@@ -38,13 +37,15 @@ A dial left out of both `set` and `base` plays its original value.
 ```
 
 ```sh
-tools/bones types check build/light.json --game .
-tools/bones types push build/light.json --game .
-tools/bones types wait --game .
+tools/bones types check build/light.json --game games/sword_hit
+tools/bones types push build/light.json --game games/sword_hit
+tools/bones types wait --game games/sword_hit
 ```
 
-Push gives the round a new id. Tell the player to switch with `[` and `]`,
-open `\` and try **Adjust parts**. Read all waiting answers before acting.
+Push gives the round a new id. Use the real names in your message to the player.
+Switch with `[` and `]`, open `\` and try **Adjust parts**. Away? The round waits
+in `.takes`. Leave `tools/bones types play GAME` with their game name in the message.
+Read all waiting answers before acting.
 
 - **use** — build the exact values, including any mix, into the game and test it.
 - **more** — follow the note with their values as `base`. With no round yet,

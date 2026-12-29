@@ -1,0 +1,11 @@
+/// Blood Types in a game that uses kit.
+Package {
+    name: "kit_types"
+    src: "."
+    caps: [.Scheduler]
+    deps: [
+        Dep { name: "kit", caps: [.Scheduler] }, Dep { name: "logic", caps: [.Scheduler] }
+        Dep { name: "blood_types" }, Dep { name: "app" }, Dep { name: "ui" }
+        Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }
+    ]
+}

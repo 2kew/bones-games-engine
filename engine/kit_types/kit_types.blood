@@ -1,0 +1,140 @@
+namespace kit_types
+
+/// Keep one in the game, outside the simulation. After rewind keep the session from now.
+pub struct Session {
+    pub rules: blood_types.BloodTypes = blood_types.BloodTypes {}
+    /// True for the frame in which the player asks to replay the moment.
+    pub replay: bool = false
+    /// A new round came in this frame.
+    pub changed: bool = false
+    // Empty when off. Only an active session allocates a panel and its input buffers.
+    live: Vec<Live> = []
+}
+struct Live {
+    game: str, files: blood_types.Files, panel: blood_types.Overlay
+    refused: bool = false, reload: bool = false, filtered: bool = false
+}
+/// The game name identifies a saved mix. Only call dials when BONES_BLOOD_TYPES is set.
+pub fn Session.open(game: str, dials: || -> blood_types.BloodTypes from {}) -> Session needs { plat.Plat } {
+    let files = blood_types.Files.open()
+    if !files.on { return Session {} }
+    let rules = dials()
+    let s = Live { game: game.clone(), files, panel: blood_types.Overlay.new() }
+    // Give a local save and its round a chance to set the light before the first picture.
+    if plat.Plat.is_web() == 0 {
+        let until = plat.Plat.now_ms() + 50.0
+        while plat.Plat.now_ms() < until {
+            s.poll(mut rules, plat.Plat.now_ms().to_u64())
+            if s.files.startup { break }
+            plat.Plat.rest(1000)
+        }
+    }
+    Session { rules, live: [s] }
+}
+pub fn Session.on(s: Session) -> bool { !s.live.is_empty() }
+pub fn Session.opened(s: Session) -> bool { s.on() && s.live[0].panel.open }
+
+/// In place of k.begin(). Read the dials after this, before any ticks.
+pub fn Session.begin(mut s: Session, mut k: kit.Kit) -> bool needs { rhi.Host, plat.Plat } {
+    if !s.on() { return k.begin() }
+    s.replay = false
+    s.changed = false
+    let .Some(raw) = k.read_controls() else { return false }
+    let pad = raw
+    let round = s.rules.round_id.clone()
+    s.live[0].compare(mut s.rules, mut k, mut pad)
+    s.changed = round != s.rules.round_id
+    s.replay = s.live[0].filtered && s.live[0].panel.replay
+    k.use_controls(move pad)
+    true
+}
+/// After the HUD, just before show. Finishes the kit UI too.
+pub fn Session.draw(mut s: Session, mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    if !s.on() || !(k.playing() || k.aside) { return }
+    let warning = s.live[0].warning()
+    if !warning.is_empty() { k.caption(warning) }
+    k.speak()
+    s.live[0].panel.draw(mut k.ui.canvas, s.rules)
+}
+/// After frame returns, even when it drew nothing. On quit, flush the last answer.
+pub fn Session.end(mut s: Session, mut k: kit.Kit) needs { plat.Plat } {
+    if !s.on() { return }
+    if s.live[0].filtered {
+        s.live[0].swap(mut k)
+        s.live[0].filtered = false
+    }
+    if k.app.quit { s.live[0].files.close(s.rules.live(s.live[0].game, 0)) }
+}
+fn Live.warning(s: Live) -> str {
+    if s.refused { return "Answer refused. Open the panel to try again." }
+    if s.reload && s.files.round_error.is_empty() { return s.panel.draft_hint() }
+    s.files.round_error.clone()
+}
+// A relay may answer after the player has already started another note.
+fn Live.recover(mut s: Live) {
+    s.panel.delivery(s.files.pending(), s.files.seq, s.files.refused, s.files.reason)
+    if s.files.seq > 0 { s.refused = false }
+    if !s.files.refused.is_empty() { s.refused = true }
+}
+fn Live.poll(mut s: Live, mut rules: blood_types.BloodTypes, now: u64) needs { plat.Plat } {
+    s.files.poll(now)
+    if !s.files.resume.is_empty() { let _ = rules.restore(s.files.resume, s.game) }
+    if !s.files.round.is_empty() { let _ = rules.offer(s.files.round, now, s.files.startup) }
+    rules.poll(now)
+    if s.files.seq > 0 { rules.delivered(s.files.at, s.files.seq) }
+    s.recover()
+    if !s.files.refused.is_empty() {
+        app.log("Blood Types refused this answer (${s.files.reason}). Copy it here: ${s.files.refused}")
+    }
+    rules.cursor(s.files.read)
+}
+fn Live.answer(mut s: Live, mut rules: blood_types.BloodTypes) needs { plat.Plat } {
+    if s.panel.action.is_empty() { return }
+    let at = s.files.time()
+    let line = rules.reply(s.panel.action, s.panel.note, s.files.session, at, 0)
+    s.files.send(line, at)
+    s.panel.answered(!line.is_empty())
+}
+fn Live.compare(mut s: Live, mut rules: blood_types.BloodTypes, mut k: kit.Kit, mut pad: logic.Pad) needs { plat.Plat } {
+    let now = plat.Plat.now_ms().to_u64()
+    s.poll(mut rules, now)
+    s.filtered = k.playing() || k.aside
+    if s.filtered {
+        s.panel.visible = !k.app.cost.away
+        s.panel.caught = k.desc.mouse_look && !k.aside && !k.app.headless
+        s.panel.game_typing = k.ui.wants_keyboard() && !k.aside
+        if k.ui.touch { s.panel.touch = true }
+        let captured = s.panel.captured
+        s.panel.input(mut rules, k.app.input, k.pad, k.app.dt)
+        s.answer(mut rules)
+        k.typing = s.panel.typing()
+        // The host needs the actual pointer press to refocus a text field.
+        k.app.keyboard(k.typing || s.panel.game_typing)
+        if s.panel.restart {
+            s.reload = !s.panel.note.is_empty()
+            if !s.reload {
+                let at = s.files.time()
+                s.files.reload(rules.live(s.game, at))
+            }
+        }
+        if rules.needs_restart.is_empty() || s.panel.note.is_empty() { s.reload = false }
+        if s.panel.captured != k.aside { k.lay_aside(s.panel.captured) }
+        // Keep the raw held keys and buttons for the next frame's edge detection.
+        s.swap(mut k)
+        filter_pad(mut pad, s.panel.pad, k.pad, captured || s.panel.captured)
+    }
+    if s.files.due(now, rules.revision) {
+        let at = s.files.time()
+        s.files.live(rules.live(s.game, at), now, rules.revision)
+    }
+}
+fn Live.swap(mut s: Live, mut k: kit.Kit) {
+    std.mem.swap(mut k.app.input, mut s.panel.game)
+    std.mem.swap(mut k.pad, mut s.panel.pad)
+}
+fn filter_pad(mut pad: logic.Pad, raw: ui.Pad, game: ui.Pad, captured: bool) {
+    if captured || !game.on { pad = logic.Pad.none(); return }
+    for i in 0..game.down.len() {
+        if raw.down[i] && !game.down[i] && 6 + i < pad.v.len() { pad.v[6 + i] = 0.0 }
+    }
+}

@@ -5,7 +5,7 @@ pub struct Game {
     pub k: kit.Kit
     pub feel: Feel
     light: Light
-    session: Session
+    session: kit_types.Session
     level: kit.Level
     side: bool
     first: Duel, fight: Duel
@@ -38,7 +38,11 @@ pub fn init() -> Game needs { rhi.Host, plat.Plat } fails { cast.Bad } {
     let feel = Feel.read(app.env("BONES_FEEL") ?? "")
     let light = Light.read(app.env("BONES_LIGHT") ?? "")
     k.start()
-    let session = Session.open(feel, light)
+    let session = kit_types.Session.open("sword_hit", || {
+        let rules = feel.dials()
+        light.register(mut rules)
+        rules
+    })
     Game { k, level, first, fight, spark, feel, light, session, side: app.env("BONES_SIDE") == .Some("1") }
 }
 
@@ -95,7 +99,7 @@ fn Duel.draw(d: Duel, mut k: kit.Kit, f: Feel, player: u32, spark: u32, picture:
 }
 // Keep the knight visible beside the open panel on a wide screen.
 fn Game.panel_width(g: Game) -> f32 {
-    if !g.session.files.on || !g.session.panel.open { return 0.0 }
+    if !g.session.opened() { return 0.0 }
     let (w, h) = (g.k.app.w.to_f32(), g.k.app.h.to_f32())
     if w < h * 1.3 { 0.0 } else { (h * 0.57).min(w * 0.40) }
 }
@@ -112,30 +116,22 @@ fn Game.hud(mut g: Game) {
     let keys = if g.k.ui.pad { "A   Strike          Y   Reset" } else { "Click or Space   Strike          R   Reset" }
     c.rect(ui.rect(w * 0.5 - 190.0 * s, h - 64.0 * s, 380.0 * s, 38.0 * s), ui.Paint { fill: ink, radius: 5.0 * s })
     c.text(keys, 0.0, h - 55.0 * s, text, w)
-    let warning = if g.session.refused { "Answer refused. Open the panel to try again." } else { g.session.files.round_error.clone() }
-    if warning.is_empty() && g.session.reload {
-        warning = g.session.panel.draft_hint()
-    }
-    if !warning.is_empty() {
-        c.rect(ui.rect(0.0, h - 106.0 * s, w, 36.0 * s), ui.Paint { fill: ink })
-        c.text(warning, 0.0, h - 98.0 * s, text, w)
-    }
     g.k.ui.canvas = c
 }
 pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
-    let .Some(raw) = g.k.read_controls() else { return }
-    let pad = raw
-    let round = g.session.rules.round_id.clone()
-    let filtered = g.session.files.on && g.compare(mut pad)
-    if round != g.session.rules.round_id { g.fight.cut_picture() }
-    g.k.use_controls(move pad)
-    g.play_frame()
-    if filtered {
-        std.mem.swap(mut g.k.app.input, mut g.session.panel.game)
-        std.mem.swap(mut g.k.pad, mut g.session.panel.pad)
+    if !g.session.begin(mut g.k) { return }
+    if g.session.on() {
+        if g.session.replay { g.moment() }
+        if g.session.changed { g.fight.cut_picture() }
+        g.feel = Feel.current(g.session.rules)
+        let light = Light.current(g.session.rules)
+        if light != g.light {
+            // Judge the new light at once, without the old exposure or clouds.
+            g.k.frame.renew()
+            for air in mut g.k.air { air.renew() }
+            g.light = light
+        }
     }
-}
-fn Game.play_frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     g.k.pads_page()
     let stands = g.level.follow(mut g.k)
     if stands {
@@ -145,7 +141,7 @@ fn Game.play_frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     }
     if stands || g.k.starting() { g.moment() }
     let sword = g.level.model("sword.glb")
-    if g.level.ready && !(g.session.files.on && g.session.panel.replay) {
+    if g.level.ready && !g.session.replay {
         if g.k.playing() && g.k.clicked() { g.clicked = true }
         while g.k.tick() { g.step() }
     }
@@ -186,12 +182,7 @@ fn Game.play_frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
         }
         g.fight.draw(mut g.k, g.feel, player, g.spark, picture)
     }
-    if g.k.playing() || g.k.aside {
-        g.hud()
-        if g.session.files.on {
-            g.k.speak()
-            g.session.panel.draw(mut g.k.ui.canvas, g.session.rules)
-        }
-    }
+    if g.k.playing() || g.k.aside { g.hud() }
+    g.session.draw(mut g.k)
     g.k.show()
 }

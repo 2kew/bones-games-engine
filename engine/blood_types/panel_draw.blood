@@ -312,7 +312,7 @@ fn Overlay.field(o: Overlay, mut c: ui.Canvas, r: ui.Rect) {
     let left = x - std.f32.max(w - r.w + 20.0, 0.0)
     c.clip_to(ui.rect(x - 2.0, r.y, r.w - 14.0, r.h), 0.0)
     if o.note.is_empty() {
-        let sample = if o.round.is_empty() { "Hits feel weak" } else { "Heavier, less shake" }
+        let sample = if o.round.is_empty() { "What would you change?" } else { "What did you notice?" }
         c.text(sample, x, y, style(14.0, 0x596467, false), 0.0)
     } else { c.text(plain_line(o.note), left, y, font, 0.0) }
     if o.typing() { box_at(mut c, ui.rect(left + w - 1.0, y, 1.5, 20.0), PAPER, PAPER, 0.0) }

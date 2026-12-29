@@ -1,0 +1,41 @@
+namespace kit_types
+
+test "a refused answer restores the note without overwriting a new one" {
+    let s = Live { game: "test", files: blood_types.Files {}, panel: blood_types.Overlay.new() }
+    let rules = blood_types.BloodTypes {}
+    s.files.refused = r#"{"note":"Less metal."}"#
+    s.recover()
+    assert s.panel.note == "Less metal."
+    s.panel.show(rules)
+    s.panel.note = ""
+    s.recover()
+    assert s.panel.note == "Less metal."
+    let input = app.Input.new()
+    input.apply(app.Event { kind: app.EV_TEXT, code: 33 })
+    s.panel.input(mut rules, input, ui.Pad.new(), kit.TICK)
+    assert s.panel.note == "Less metal.!"
+    s.panel.note = "More sparks."
+    s.recover()
+    assert s.panel.note == "More sparks."
+}
+
+test "off needs no panel or input buffers" {
+    let s = Session {}
+    assert !s.on() && !s.opened() && !s.replay && !s.changed
+}
+
+test "a panel shortcut stays out of the game, including the frame the panel closes" {
+    let raw = ui.Pad.new()
+    raw.on = true
+    raw.down[0] = true
+    raw.down[1] = true
+    let game = raw.clone()
+    game.down[1] = false
+    let pad = logic.Pad.none()
+    pad.v[6] = 1.0
+    pad.v[7] = 1.0
+    filter_pad(mut pad, raw, game, false)
+    assert pad.v[6] == 1.0 && pad.v[7] == 0.0
+    filter_pad(mut pad, raw, game, true)
+    assert pad.v.all({ v => v == 0.0 })
+}

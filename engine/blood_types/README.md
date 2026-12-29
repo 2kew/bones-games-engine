@@ -6,7 +6,7 @@ The player tries them, mixes parts and sends back an answer.
 
 ## Try a sword hit
 
-From the repository root, make a folder called `.takes`. Save this as `.takes/round.json`.
+Save this as `games/sword_hit/.takes/round.json`. Make the folder first.
 
 ```json
 {
@@ -17,22 +17,21 @@ From the repository root, make a folder called `.takes`. Save this as `.takes/ro
   ],
   "takes": [
     {"id": "plain", "name": "Plain", "say": "No pause and just a few sparks.", "set": {"hitstop_ms": 0, "sparks": 4}},
-    {"id": "heavy", "name": "Heavy", "say": "The blade stops for a moment. Count the same four sparks.", "set": {"hitstop_ms": 100, "sparks": 4}},
-    {"id": "bright", "name": "Bright", "say": "Compare with Plain. More sparks fly, still without a pause.", "set": {"hitstop_ms": 0, "sparks": 18}}
+    {"id": "heavy", "name": "Heavy", "say": "Hitstop pauses the blade. Count the same four sparks.", "set": {"hitstop_ms": 100, "sparks": 4}},
+    {"id": "bright", "name": "Bright", "say": "Compare with Plain. A larger particle burst, still without a pause.", "set": {"hitstop_ms": 0, "sparks": 18}}
   ]
 }
 ```
 
 ```sh
-tools/blood build sword_hit.main -o build/sword_hit
-BONES_BLOOD_TYPES=.takes build/sword_hit
+tools/bones types play sword_hit
 ```
 
 Press Space to swing, then `]` to try A. Switch to B and back to A.
 Open the panel with `\` and play C. Press 1 to open **Pause** in **Adjust parts**.
 Under **Take it from**, choose B. **BC** means the pause from Heavy and the sparks from Bright. **Try it**
 replays the swing. Open the panel again and go **Back** to **Choose your mix**.
-The game appends one line to `.takes/replies.jsonl` with
+The game appends one line to `games/sword_hit/.takes/replies.jsonl` with
 `"action":"use"`, `"round":"hit1"`, your note and the values
 `{"hitstop_ms":100,"sparks":18}` in `values`. Give the next round a new id.
 
@@ -40,7 +39,8 @@ A separate tool named Takes uses the same files. See the [file and relay protoco
 
 ## In your game
 
-Add `Dep { name: "blood_types" }` to the game's dependencies.
+Using `kit`? [Add a session](../kit_types/README.md) for the controls, panel and files.
+Otherwise add `Dep { name: "blood_types" }` to the game's dependencies.
 
 A dial is a value the game reads.
 Keep one `blood_types.BloodTypes` in the game. In development builds, register each dial with its original value.

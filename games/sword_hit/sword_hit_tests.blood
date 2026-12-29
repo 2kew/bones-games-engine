@@ -1,21 +1,13 @@
 namespace sword_hit
 
-test "a refused answer restores the note without overwriting a new one" {
-    let s = Session { files: blood_types.Files {}, rules: blood_types.BloodTypes {}, panel: blood_types.Overlay.new() }
-    s.files.refused = r#"{"note":"Less metal."}"#
-    s.recover()
-    assert s.panel.note == "Less metal."
-    s.panel.show(s.rules)
-    s.panel.note = ""
-    s.recover()
-    assert s.panel.note == "Less metal."
-    let input = app.Input.new()
-    input.apply(app.Event { kind: app.EV_TEXT, code: 33 })
-    s.panel.input(mut s.rules, input, ui.Pad.new(), kit.TICK)
-    assert s.panel.note == "Less metal.!"
-    s.panel.note = "More sparks."
-    s.recover()
-    assert s.panel.note == "More sparks."
+test "one session offers both the light and the hit" {
+    let rules = Feel.read("").dials()
+    Light.read("").register(mut rules)
+    assert rules.moment
+    assert rules.offer(r#"{"version":1,"id":"one","parts":[{"id":"pause","name":"Pause","dials":["hitstop_ms"]},{"id":"fog","name":"Fog","dials":["mist"]}],"takes":[{"id":"long","name":"Long","set":{"hitstop_ms":200,"mist":0.04}}]}"#, 1, true)
+    rules.step(1)
+    assert Feel.current(rules).hitstop_ms == 200.0
+    assert Light.current(rules).mist == 0.04
 }
 
 test "a new round waits for a switch, even during the wind-up" {

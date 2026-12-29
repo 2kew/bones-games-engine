@@ -21,18 +21,26 @@ export const reason = r => { const l = readLog(r, 400).split('\n'), hit = l.filt
 // Games of this process that nobody asked to keep: they end with it.
 const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(r) })
 
+/// The same program, assets and log for a player on their own or a game with a link.
+export function launch(game, { exe, args = [], env, log, web, assets = join(ROOT, 'games', game, 'assets') }) {
+  if (!web && existsSync(assets)) env.BONES_ASSETS = assets
+  const fd = openSync(log, 'w', 0o600)
+  try { return spawn(exe, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true }) }
+  finally { closeSync(fd) }
+}
+
 /// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle, assets (another folder than the game's), blind (natively without a graphics card).
 /// The record it returns is plain data: any process that can read it can connect.
 export function start(session, game, o) {
   const id = `${game}-${randomBytes(3).toString('hex')}`, dir = mkdtempSync(join(tmpdir(), 'bones-')), token = randomBytes(24).toString('hex'), sock = join(dir, 's'), log = session.path('logs', id + '.log'), save = session.path('save', id, 'x').slice(0, -2)
-  mkdirSync(save, { recursive: true }); const assets = o.assets ?? join(ROOT, 'games', game, 'assets')
+  mkdirSync(save, { recursive: true })
   const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.blind ? { BONES_DRAW: '0' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
   const env = { ...process.env }; for (const k of Object.keys(env)) if (/^(BONES|REALM)_/.test(k)) delete env[k]
   Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
   let cmd = o.exe, args = o.args ?? []
   if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
-  else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
-  const fd = openSync(log, 'w', 0o600), p = spawn(cmd, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd)
+  else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
+  const p = launch(game, { exe: cmd, args, env, log, web: o.web, assets: o.assets })
   const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, blind: !!o.blind && !o.web, window: o.headless === false && !o.web, part: o.part, linked: !o.part && (!!o.web || hasAgent(game)), started: Date.now(), env: o.env || {} }
   const state = { r, code: undefined, sig: null, exited: null }; mine.add(r)
   state.exited = new Promise(ok => { p.on('error', e => { state.code = 127; state.sig = e.message; ok(state) }); p.on('exit', (code, sig) => { state.code = code; state.sig = sig; ok(state) }) })

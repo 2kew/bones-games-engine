@@ -10,6 +10,7 @@ pub fn main() -> u8 {
         let (total, frames) = (0u64, 0u64)
         while !g.k.app.quit {
             frame(mut g)
+            g.session.end(mut g.k)
             if times && g.k.app.frame > 30 {
                 total += g.k.cpu_ns
                 frames += 1
@@ -20,7 +21,6 @@ pub fn main() -> u8 {
             }
         }
         if frames > 0 { app.log("CPU recording: ${total / frames} ns per frame over $frames frames") }
-        g.session.close()
         0
     }
 }
@@ -35,7 +35,7 @@ pub fn main() -> u8 {
         if h == 0 { return }
         let g: Game = std.hot.box_take(h)
         frame(mut g)
-        if g.k.app.quit { g.session.close() }
+        g.session.end(mut g.k)
         std.hot.box_put(h, move g)
     }
 }

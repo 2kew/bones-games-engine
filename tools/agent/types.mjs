@@ -1,7 +1,9 @@
 // The same file and limits as engine/blood_types/round.blood, then the lesson.
 import fs, { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { inside, lock, Refusal, rel, sleep } from './core.mjs'
+import { inside, lock, Refusal, rel, sleep, game as gameName, games } from './core.mjs'
+import { build } from './build.mjs'
+import { launch, reason } from './link.mjs'
 
 const object = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const own = (o, k) => o && Object.hasOwn(o, k) ? o[k] : undefined
@@ -70,7 +72,7 @@ function validate(r, live) {
   const listed = new Set()
   function checkDial(d, where) {
     if (!dial(d)) bad(`${where} has an invalid dial name.`, 'use 1–64 letters, digits, dots or underscores, starting with a letter or underscore')
-    if (running(live) && !own(live.dials, d) && !r.restart) bad(`${where} needs ${d}, missing from live.json.`, 'register the dial or fix its spelling. Set restart to true if it needs a new build')
+    if ((running(live) || object(live?.dials)) && !own(live.dials, d) && !r.restart) bad(`${where} needs ${d}, missing from live.json.`, 'register the dial or fix its spelling. Set restart to true if it needs a new build')
   }
   entries(r.parts, false, ['id', 'name', 'notice', 'term', 'dials'])
   for (const p of r.parts) {
@@ -108,7 +110,7 @@ function validate(r, live) {
   if ('start' in r && !ids.has(r.start)) bad('Unknown start.', 'use a version id from this round')
 }
 
-function teach({ parts, takes, base }, live, last, choose) {
+function teach({ parts, takes, base, restart }, live, last, choose) {
   const problems = [], first = takes[0], original = { name: 'Original' }
   const keys = Object.keys(base ?? {}), start = keys.length ? { name: 'What you had (base)' } : original
   const single = takes.length === 1
@@ -119,10 +121,11 @@ function teach({ parts, takes, base }, live, last, choose) {
     return def?.type === 'color' && typeof v === 'string' ? v.toLowerCase() : v
   }
   const changes = (a, b) => parts.filter(p => p.dials.some(d => value(a, d) !== value(b, d)))
+  const learn = restart ? "build and restart the game, or put today's value for each new dial in base" :
+    'start the game with Blood Types on, then check again with --game DIR'
   if (single) {
     const unknown = Object.keys(first.set).filter(d => value(start, d) === undefined)
-    if (unknown.length) throw new Refusal(`Original values for ${unknown.join(', ')} are unknown. I cannot tell what the player would notice.`,
-      'start the game with BONES_BLOOD_TYPES set, then check again with --game DIR')
+    if (unknown.length) throw new Refusal(`Original values for ${unknown.join(', ')} are unknown. I cannot tell what the player would notice.`, learn)
   }
   for (const t of takes) if (!t.say) problems.push(`"${t.name}" has no say. Tell the player what to watch, hear or feel when they switch.`)
   const changed = new Set(takes.flatMap(t => changes(single ? start : first, t)))
@@ -136,18 +139,28 @@ function teach({ parts, takes, base }, live, last, choose) {
   for (const t of takes) {
     // A plain A can repeat Y so the player can compare A/B/C/D in order, as in the guide.
     // A lone version must teach a change, and Original already has its own button.
-    const plain = !single && t === first && start !== original
-    const same = seen.find(s => !(plain && s === start) && !changes(s, t).length)
+    const plain = !single && t === first && start !== original && !changes(start, t).length
+    const same = !plain && seen.find(s => !changes(s, t).length)
     if (same) problems.push(`"${t.name}" plays the same as "${same.name}". The player needs a difference to compare. Change one part or drop it.`)
     seen.push(t)
   }
+  // A version can be reached through a later letter. A lone version starts at Y, or O without Y.
+  const reached = single ? [start] : [first, ...anchors], steps = single ? takes : takes.slice(1)
+  const remaining = new Set(steps), introduced = new Map()
+  // Two routes to the same version can teach different parts. Keep both names.
+  for (const a of reached) for (const b of steps) {
+    const diff = changes(a, b)
+    if (diff.length !== 1) continue
+    if (remaining.delete(b)) reached.push(b)
+    if (!introduced.has(diff[0])) introduced.set(diff[0], b)
+  }
+  for (const [p, t] of introduced) {
+    const term = p.term?.trim()
+    if (!term || takes.some(v => [v.name, v.say].some(s => s?.toLowerCase().includes(term.toLowerCase())))) continue
+    const tip = [p.notice, t.say, p.name].find(s => s && term.length + 2 + s.length <= 120)
+    problems.push(`"${t.name}" changes "${p.name}", but the player only sees its real name in Adjust parts. Put "${term}" in a version's name or say. Try "${term}: ${tip}" in say.`)
+  }
   if (!choose) {
-    // A version can be reached through a later letter. A lone version starts at Y, or O without Y.
-    const reached = single ? [start] : [first, ...anchors], remaining = new Set(single ? takes : takes.slice(1))
-    for (const a of reached) for (const b of remaining) if (changes(a, b).length === 1) {
-      reached.push(b)
-      remaining.delete(b)
-    }
     let example
     for (const t of remaining) {
       const [near, diff] = reached.map(a => [a, changes(a, t)]).sort((a, b) => a[1].length - b[1].length)[0]
@@ -155,7 +168,11 @@ function teach({ parts, takes, base }, live, last, choose) {
       problems.push(`"${t.name}" changes ${diff.map(p => p.name).join(', ')} together from "${near.name}".`)
       example ??= diff
     }
-    if (example) problems.push(`The player needs to see what each part does. Start plain and change one named part at a time. Try "${example[0].name}" alone, "${example[1].name}" alone, then both together.`)
+    if (example) {
+      const unknown = [...new Set([...listed, ...keys])].filter(d => value(original, d) === undefined && takes.some(t => value(t, d) !== undefined))
+      if (unknown.length) problems.push(`Original values for ${unknown.join(', ')} are unknown. A version might be one step from Original. To check, ${learn}.`)
+      problems.push(`The player needs to see what each part does. Start plain and change one named part at a time. Try "${example[0].name}" alone, "${example[1].name}" alone, then both together.`)
+    }
   }
   if (problems.length) throw new Refusal(problems.join('\n') + '\nOne part is one technique. It can use several dials. Do not merge parts to pass.')
 }
@@ -214,10 +231,15 @@ function nextId(previous, live, answers, cursor, from) {
   }
   return `r${n + 1n}`
 }
-function describe(a, round, newer) {
+function describe(a, round, newer, live) {
   const here = round?.id === a.round, rows = [], warnings = []
   if (newer) warnings.push(`${newer} newer ${newer === 1 ? 'answer is waiting. Read it' : 'answers are waiting. Read them'} before you act.`)
-  if (round?.id && !here) warnings.push(`A newer round (${round.id}) was sent since this answer. Check it before you act.`)
+  if (round?.id && !here) {
+    const what = a.round ? `This answers ${a.round}.` : 'This asks for a first round.'
+    warnings.push(`${what} The newest round is ${round.id}.`)
+    if (live?.error?.round === round.id) warnings.push(`The game refused ${round.id}: ${live.error.reason}`)
+    else if (live?.needs_restart === round.id) warnings.push(`Round ${round.id} needs a restart.`)
+  }
   for (const [part, take] of Object.entries(object(a.mix) ? a.mix : {})) {
     if (typeof take !== 'string') continue
     const p = here && Array.isArray(round.parts) && round.parts.find(p => p?.id === part)
@@ -241,6 +263,7 @@ async function status(dir) {
   if (live.needs_restart && (!round || live.needs_restart === round.id))
     return `Round ${live.needs_restart} needs a restart. Restart the game to load the new dials.`
   if (round?.id && round.id !== live.round) return `The game has not confirmed round ${round.id}. Check live.json before asking the player to switch.`
+  if (!round?.id && !live.round) return 'No round has been sent. Push a round or wait for the player to ask for one.'
   return 'No answer yet. Wait again when the player has had time to answer.'
 }
 async function wait(dir, timeout, signal) {
@@ -249,12 +272,14 @@ async function wait(dir, timeout, signal) {
     if (signal?.aborted) throw new Refusal('Cancelled. The answer stays unread.')
     const pending = unread(await replies(dir), await json(dir, 'cursor.json')), a = pending[0]
     if (a) return {
-      text: describe(a, await json(dir, 'round.json'), pending.length - 1),
+      text: describe(a, await json(dir, 'round.json'), pending.length - 1, await json(dir, 'live.json')),
       afterPrint: () => lock('types', async () => {
         const cursor = await json(dir, 'cursor.json'), [next] = unread(await replies(dir), cursor)
         if (next?.seq !== a.seq || next.at !== a.at || next.session !== a.session) return
         const { seq, at, session } = a
         await write(dir, 'cursor.json', JSON.stringify({ ...cursor, version: 1, seq, at, session }))
+      }).catch(e => {
+        throw new Refusal(`Could not mark answer ${a.seq} as read. It stays unread. ${e.message}`, 'check access to cursor.json and wait again')
       })
     }
     if (Date.now() >= end) return { ok: false, text: await status(dir) }
@@ -263,6 +288,38 @@ async function wait(dir, timeout, signal) {
 }
 // Only the apostrophe needs to leave single quotes in Bash. PowerShell doubles it instead.
 const quote = (s, powershell = false) => "'" + s.replaceAll("'", powershell ? "''" : `'"'"'`) + "'"
+function command(what, folder) {
+  return `tools/bones types ${what} --game ${quote(folder)}` +
+    (folder.includes("'") ? `\nIn PowerShell\nnode tools/bones types ${what} --game ${quote(folder, true)}` : '')
+}
+function playHint(dir, folder, live) {
+  const path = rel(dir), all = games(), local = all.find(g => path === `games/${g}/.takes`)
+  if (local) return `tools/bones types play ${local}`
+  const name = all.includes(live?.game) ? live.game : 'GAME'
+  return command(`play ${name}`, folder)
+}
+// A player needs no control socket or test save. Leave the game running after the command ends.
+async function play(ctx, name, dir, compile, start) {
+  const exe = await compile(ctx, name, false)
+  if (ctx.signal?.aborted) throw new Refusal('Cancelled before starting the game.')
+  mkdirSync(dir, { recursive: true })
+  const log = ctx.session.path('logs', `${name}-types-${Date.now()}.log`)
+  const env = { ...process.env, BONES_BLOOD_TYPES: dir }
+  for (const key of ['BONES_LINK', 'BONES_LINK_TOKEN', 'BONES_PAUSED', 'BONES_ASSETS']) delete env[key]
+  const p = start(name, { exe, env, log })
+  const exited = new Promise((done, fail) => {
+    p.once('error', fail)
+    p.once('exit', code => done({ code }))
+  })
+  const headless = env.BONES_HEADLESS === '1' && Number(env.BONES_FRAMES) > 0
+  const ended = await (headless ? exited : Promise.race([exited, sleep(700)]))
+  if (ended) {
+    if (headless && ended.code === 0) return { text: `${name} finished headlessly. See ${rel(log)}.` }
+    throw new Refusal(`${name} stopped at once. ${reason({ log })}`, `read ${rel(log)}`)
+  }
+  p.unref()
+  return { text: `${name} started with ${rel(dir)}. Press Backslash during play to open the panel. See ${rel(log)}.` }
+}
 async function offer(dir, args, signal) {
   const { round, choose, action } = args, r = parse(await retry(() => fs.readFileSync(inside(round))))
   const live = dir && await json(dir, 'live.json'), answers = dir ? await replies(dir) : []
@@ -279,15 +336,14 @@ async function offer(dir, args, signal) {
   // Reserve the number first. A crash can skip a number but cannot reuse one.
   await write(dir, 'cursor.json', JSON.stringify({ ...cursor, version: 1, lastRound: Number.isSafeInteger(+n) ? +n : n }))
   await write(dir, 'round.json', data)
-  const next = `Run tools/bones types wait --game ${quote(args.game)}.` +
-    (args.game.includes("'") ? `\nIn PowerShell run node tools/bones types wait --game ${quote(args.game, true)}.` : '')
+  const next = command('wait', args.game)
   const note = unread(answers, cursor).length ? '\nAn earlier answer is still unread. The next wait returns it first.' : ''
   const result = (text, ok = true) => ({ ok, text: `Round ${r.id} written. ${text}${note}` })
-  if (!running(live)) return result(`No game is reporting in. Start the game with BONES_BLOOD_TYPES=${quote(rel(dir))} (PowerShell: $env:BONES_BLOOD_TYPES = ${quote(rel(dir), true)}). ${next}`)
+  if (!running(live)) return result(`No game is reporting in. The round will wait.\n${playHint(dir, args.game, live)}\n${next}`)
   for (const end = Date.now() + 5000; Date.now() < end && !signal?.aborted; await sleep(100)) {
     const now = await json(dir, 'live.json')
-    if (now?.round === r.id) return result(`The game took it. Ask the player to switch with [ and ]. ${next}`)
-    if (now?.needs_restart === r.id) return result(`Restart the game to load the new dials. ${next}`)
+    if (now?.round === r.id) return result(`The game took it. Ask the player to switch with [ and ].\n${next}`)
+    if (now?.needs_restart === r.id) return result(`Restart the game to load the new dials.\n${playHint(dir, args.game, live)}\n${next}`)
     if (now?.error?.round === r.id) return result(`The game refused it: ${now.error.reason} The previous round stays in play. Fix the round and push again.`, false)
   }
   return result(`The game has not confirmed it. Resume the game and check ${rel(dir)}/live.json before asking the player to switch.`, false)
@@ -295,22 +351,27 @@ async function offer(dir, args, signal) {
 export const types = {
   about: 'Teaches one change in look, sound or feel at a time in the running game. See skills/bones/references/blood-types.md.',
   args: {
-    action: { type: 'string', pos: 0, required: true, choices: ['check', 'push', 'wait'], about: 'check a lesson, push it to the game, or wait for the next unread answer' },
-    round: { type: 'string', pos: 1, about: 'ROUND.json for check or push. Give each version say and each changing part term. Push assigns a fresh id.' },
-    game: { type: 'string', about: 'folder holding .takes, or .takes itself. Required for push and wait. With check, read dial limits and originals.' },
+    action: { type: 'string', pos: 0, required: true, choices: ['check', 'push', 'wait', 'play'], about: 'check a lesson, push it, wait for an answer, or build and start a game with types play GAME' },
+    round: { type: 'string', pos: 1, about: 'GAME for play, ROUND.json for check or push. Give each version say and each changing part term. Push assigns a fresh id.' },
+    game: { type: 'string', about: 'folder holding .takes, or .takes itself. Required for push and wait. With play, defaults to games/GAME. With check, read dial limits and originals.' },
     choose: { type: 'string', about: 'why the player wants finished looks or knows the parts already. Allows several changes at once.' },
     timeout: { type: 'number', about: 'seconds to wait for an answer (default 110, 0 to check once)' }
   },
-  async run({ signal }, args) {
+  async run(ctx, args, compile = build, start = launch) {
+    const { signal } = ctx
     const { action, game, round, choose, timeout } = args
-    if (action !== 'check' && !game) throw new Refusal(`types ${action} needs --game DIR`, 'name the folder holding .takes')
+    if (action === 'play' && (!round || choose !== undefined || timeout !== undefined))
+      throw new Refusal('types play needs a game name.', 'use tools/bones types play GAME [--game DIR]')
+    if (action === 'play') gameName(round)
+    if (['push', 'wait'].includes(action) && !game) throw new Refusal(`types ${action} needs --game DIR`, 'name the folder holding .takes')
     if (action !== 'wait' && !round) throw new Refusal(`types ${action} needs ROUND.json`, 'give the file of versions')
     if (action === 'wait' && (round !== undefined || choose !== undefined) || action !== 'wait' && timeout !== undefined || timeout < 0)
       throw new Refusal('Wrong options for types.', 'use wait --game DIR [--timeout SECONDS] with a nonnegative timeout, or check or push ROUND.json [--choose REASON]')
     if (choose !== undefined && !choose.trim()) throw new Refusal('A player learning the parts needs one change at a time.', 'give the reason for finished looks in --choose or leave it out')
     try {
-      const folder = game !== undefined && inside(game)
+      const folder = game !== undefined ? inside(game) : action === 'play' && inside(`games/${round}`)
       const dir = folder && inside(basename(folder) === '.takes' ? folder : join(folder, '.takes'))
+      if (action === 'play') return await play(ctx, round, dir, compile, start)
       if (action === 'wait') return await wait(dir, timeout ?? 110, signal)
       if (action === 'push') return await lock('types', () => offer(dir, args, signal), { signal })
       return await offer(dir, args, signal)

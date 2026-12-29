@@ -1,4 +1,5 @@
 // Shared ground: the workspace, refusals, sessions, locks, child processes.
+import '../windows.mjs'
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, lstatSync, readdirSync, readFileSync, existsSync, realpathSync, writeFileSync, openSync, closeSync, rmSync, statSync, renameSync, linkSync } from 'node:fs'
 import { join, resolve, dirname, relative, isAbsolute, sep } from 'node:path'
@@ -8,6 +9,7 @@ import { loadavg, availableParallelism } from 'node:os'
 export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
 /** The version of the engine this copy holds. */
 export const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
+export const WIN = process.platform === 'win32'
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 /// An answer that is "no": what is wrong and what to do about it. Never a stack trace.
