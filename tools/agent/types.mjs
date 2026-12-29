@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { ROOT, inside, lock, Refusal, rel, sleep, game as gameName, games } from './core.mjs'
 import { build } from './build.mjs'
 import { launch, reason } from './link.mjs'
+import { look } from './types-look.mjs'
 
 const object = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const own = (o, k) => o && Object.hasOwn(o, k) ? o[k] : undefined
@@ -112,6 +113,9 @@ function validate(r, live) {
 
 // Whole words only. Allow a technique to be written together, apart or with hyphens.
 function named(text, term) {
+  // These scripts need no spaces around a term.
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Hangul}]/u.test(term))
+    return (text ?? '').toLowerCase().includes(term.toLowerCase())
   const words = s => s.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
   const name = words(term).join(''), line = words(text ?? '')
   for (let i = 0; i < line.length; i++) {
@@ -125,8 +129,8 @@ function named(text, term) {
 }
 
 function teach({ parts, takes, base, restart }, live, last, choose) {
-  const problems = [], first = takes[0], original = { name: 'Original' }
-  const keys = Object.keys(base ?? {}), start = keys.length ? { name: 'What you had (base)' } : original
+  const problems = [], first = takes[0], original = { id: 'original', name: 'Original' }
+  const keys = Object.keys(base ?? {}), start = keys.length ? { id: 'yours', name: 'What you had (base)' } : original
   const single = takes.length === 1
   function value(t, d) {
     const def = own(live?.dials, d), initial = def?.original ?? own(last?.originals, d)
@@ -161,11 +165,15 @@ function teach({ parts, takes, base, restart }, live, last, choose) {
   // A version can be reached through a later letter. A lone version starts at Y, or O without Y.
   const reached = single ? [start] : [first, ...anchors], steps = single ? takes : takes.slice(1)
   const remaining = new Set(steps), introduced = new Map()
+  const parents = new Map([[first.id, original.id]])
   // Two routes to the same version can teach different parts. Keep both names.
   for (const a of reached) for (const b of steps) {
     const diff = changes(a, b)
     if (diff.length !== 1) continue
-    if (remaining.delete(b)) reached.push(b)
+    if (remaining.delete(b)) {
+      reached.push(b)
+      if (b !== first) parents.set(b.id, a.id)
+    }
     // A one-step route from Original can merely restore a part to the plain start.
     if (!introduced.has(diff[0]) && (single || changes(first, b).includes(diff[0]))) introduced.set(diff[0], b)
   }
@@ -190,6 +198,7 @@ function teach({ parts, takes, base, restart }, live, last, choose) {
     }
   }
   if (problems.length) throw new Refusal(problems.join('\n') + '\nOne part is one technique. It can use several dials. Do not merge parts to pass.')
+  return parents
 }
 
 const running = live => Math.abs(Date.now() - live?.at) < 6000
@@ -316,14 +325,22 @@ function playHint(dir, folder, live) {
   const name = all.includes(live?.game) ? live.game : 'GAME'
   return command(`play ${name}`, folder)
 }
-// A player needs no control socket or test save. Leave the game running after the command ends.
-async function play(ctx, name, dir, compile, start) {
+function connected(name) {
   const pkg = fs.readFileSync(join(ROOT, 'games', name, 'package.blood'), 'utf8').replace(/\/\/.*$/gm, '')
   if (!/name:\s*"blood_types"/.test(pkg))
     throw new Refusal(`${name} has no blood_types dependency. It cannot show these versions.`, 'add a session as in engine/kit_types/README.md')
+}
+// A player needs no control socket or test save. Leave the game running after the command ends.
+async function play(ctx, name, dir, compile, start = launch) {
+  function checkName(live) {
+    if (live.game && live.game !== name)
+      throw new Refusal(`${rel(dir)}/live.json reports "${live.game}", expected "${name}".`, 'check the game folder and the name in Session.open')
+  }
   async function available() {
     const live = await json(dir, 'live.json')
-    if (running(live)) throw new Refusal(`${live.game || 'A game'} is already reporting in at ${rel(dir)}.`, 'use that copy or close it before starting another')
+    if (!running(live)) return
+    checkName(live)
+    throw new Refusal(`${live.game || 'A game'} is already reporting in at ${rel(dir)}.`, 'use that copy or close it before starting another')
   }
   await available()
   const exe = await compile(ctx, name, false)
@@ -347,16 +364,20 @@ async function play(ctx, name, dir, compile, start) {
       if (ended) break
       const live = await json(dir, 'live.json')
       if (p.exitCode != null || p.signalCode != null) { ended = await exited; break }
-      if (live?.game === name && live.at >= since && running(live))
+      if (live?.at >= since && running(live) && live.game) {
+        checkName(live)
         return { text: `${name} started with ${rel(dir)}. Press Backslash during play to open the panel. See ${rel(log)}.` }
+      }
     }
     if (!ended) return { ok: false, text: `${name} is still starting or has not reported in. Check ${rel(dir)}/live.json and ${rel(log)}.` }
     if (ended.error) throw ended.error
     if (headless && ended.code === 0) {
       const live = await json(dir, 'live.json')
       // On a clean quit the game writes its last report with at: 0.
-      if (live?.game === name && fs.statSync(join(dir, 'live.json')).mtimeMs >= since)
+      if (live?.game && fs.statSync(join(dir, 'live.json')).mtimeMs >= since) {
+        checkName(live)
         return { text: `${name} finished headlessly. See ${rel(log)}.` }
+      }
       throw new Refusal(`${name} finished without reporting in.`, `check engine/kit_types/README.md and ${rel(log)}`)
     }
     throw new Refusal(`${name} stopped during startup. ${reason({ log })}`, `read ${rel(log)}`)
@@ -395,27 +416,44 @@ async function offer(dir, args, signal) {
 export const types = {
   about: 'Teaches one change in look, sound or feel at a time in the running game. See skills/bones/references/blood-types.md.',
   args: {
-    action: { type: 'string', pos: 0, required: true, choices: ['check', 'push', 'wait', 'play'], about: 'check a lesson, push it, wait for an answer, or build and start a game with types play GAME' },
-    round: { type: 'string', pos: 1, about: 'GAME for play, ROUND.json for check or push. Give each version say and each changing part term. Push assigns a fresh id.' },
-    game: { type: 'string', about: 'folder holding .takes, or .takes itself. Required for push and wait. With play, defaults to games/GAME. With check, read dial limits and originals.' },
+    action: { type: 'string', pos: 0, required: true, choices: ['check', 'push', 'wait', 'play', 'look'], about: 'check a lesson, photograph the steps with look GAME, push it, wait for an answer, or start the game with play GAME' },
+    round: { type: 'string', pos: 1, about: 'GAME for play or look, ROUND.json for check or push. Give each version say and each changing part term. Push assigns a fresh id.' },
+    game: { type: 'string', about: 'folder holding .takes, or .takes itself. Required for push and wait. With play or look, defaults to games/GAME. With check, read dial limits and originals.' },
+    file: { type: 'string', about: 'look: a draft ROUND.json before push. Without this, photograph a copy of .takes/round.json.' },
+    play: { type: 'string', about: 'look: the same input for each picture, such as "hold W 1s, press Space"' },
+    frame: { type: 'number', about: 'look: frame to photograph, 60 per second. Default 60 or just after the input.' },
     choose: { type: 'string', about: 'why the player wants finished looks or knows the parts already. Allows several changes at once.' },
     timeout: { type: 'number', about: 'seconds to wait for an answer (default 110, 0 to check once)' }
   },
-  async run(ctx, args, compile = build, start = launch) {
+  async run(ctx, args, compile = build, start) {
     const { signal } = ctx
     const { action, game, round, choose, timeout } = args
     if (action === 'play' && (!round || choose !== undefined || timeout !== undefined))
       throw new Refusal('types play needs a game name.', 'use node tools/bones types play GAME [--game DIR]')
-    if (action === 'play') gameName(round)
+    if (action === 'look' && (!round || timeout !== undefined))
+      throw new Refusal('types look needs a game name.', 'use types look GAME [--file ROUND.json] [--play INPUT] [--frame N]')
+    if (action !== 'look' && [args.file, args.play, args.frame].some(v => v !== undefined))
+      throw new Refusal('Only types look takes --file, --play or --frame.', 'use types look GAME [--file ROUND.json] [--play INPUT] [--frame N]')
     if (['push', 'wait'].includes(action) && !game) throw new Refusal(`types ${action} needs --game DIR`, 'name the folder holding .takes')
     if (action !== 'wait' && !round) throw new Refusal(`types ${action} needs ROUND.json`, 'give the file of versions')
     if (action === 'wait' && (round !== undefined || choose !== undefined) || action !== 'wait' && timeout !== undefined || timeout < 0)
       throw new Refusal('Wrong options for types.', 'use wait --game DIR [--timeout SECONDS] with a nonnegative timeout, or check or push ROUND.json [--choose REASON]')
     if (choose !== undefined && !choose.trim()) throw new Refusal('A player learning the parts needs one change at a time.', 'give the reason for finished looks in --choose or leave it out')
     try {
-      const folder = game !== undefined ? inside(game) : action === 'play' && inside(`games/${round}`)
+      if (action === 'play' || action === 'look') connected(gameName(round))
+      const folder = game !== undefined ? inside(game) : ['play', 'look'].includes(action) && inside(`games/${round}`)
       const dir = folder && inside(basename(folder) === '.takes' ? folder : join(folder, '.takes'))
       if (action === 'play') return await play(ctx, round, dir, compile, start)
+      if (action === 'look') {
+        const file = args.file === undefined ? inside(join(dir, 'round.json'), dir) : inside(args.file)
+        if (!existsSync(file)) throw new Refusal(`No round at ${rel(file)}.`, 'use types look GAME --file ROUND.json before push')
+        const r = parse(await retry(() => fs.readFileSync(file)))
+        validate(r)
+        return await look(ctx, args, r, live => {
+          validate(r, live)
+          return teach(r, live, undefined, choose)
+        }, compile, start)
+      }
       if (action === 'wait') return await wait(dir, timeout ?? 110, signal)
       if (action === 'push') return await lock('types', () => offer(dir, args, signal), { signal })
       return await offer(dir, args, signal)

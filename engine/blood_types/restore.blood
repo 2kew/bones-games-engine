@@ -35,9 +35,9 @@ fn saved_place(v: std.json.Value) -> Option<str> {
         }
     }
     let items: Vec<str> = []
-    for key in ["round", "take", "mix", "kept", "amount", "held", "fresh"] {
+    for key in ["round", "take", "mix", "kept", "amount", "held", "fresh", "photo"] {
         if v.get_view(key) is .Some(x) {
-            if key == "fresh" && !x.is_bool() { return .None }
+            if (key == "fresh" || key == "photo") && !x.is_bool() { return .None }
             items.push(pair(key, x.encode()))
         }
     }
@@ -66,6 +66,7 @@ fn BloodTypes.resume_place(mut t: BloodTypes) -> bool {
     let .Some(kept) = o.get_view("kept") else { return false }
     let .Some(amount) = o.get_view("amount") else { return false }
     t.current = current
+    if o.get_view("photo") is .Some(x) { t.photo = x.as_bool() ?? false }
     t.fresh = kept.len() == 0 && current >= ORIGINAL
     if o.get_view("fresh") is .Some(x) { t.fresh = x.as_bool() ?? t.fresh }
     for i in 0..kept.len() {

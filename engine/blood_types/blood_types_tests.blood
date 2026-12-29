@@ -9,6 +9,20 @@ fn game() -> BloodTypes {
     t
 }
 
+test "a scratch picture starts at its own version and ignores the panel keys for this round only" {
+    let t = BloodTypes {}
+    assert t.number("ms", 0.0, .Some(0.0), .Some(150.0))
+    assert t.restore(r#"{"version":1,"engine":"bones","game":"test","round":"r1","take":"fast","mix":{},"amount":{},"kept":[],"photo":true}"#, "test")
+    assert t.offer(ONE, 0, true)
+    let o = Overlay.new()
+    let i = app.Input.new()
+    i.apply(app.Event { kind: app.EV_KEY_DOWN, code: o.keys.next })
+    o.input(mut t, i, ui.Pad.new(), 0.016)
+    assert t.photo && o.game.hit(o.keys.next) && t.num("ms") == 25.0
+    assert !t.live("test", 0).contains("photo")
+    assert t.offer(BASED, 1, false) && !t.photo
+}
+
 test "one dial from a game" {
     let t = game()
     assert t.num("ms") == 0.0

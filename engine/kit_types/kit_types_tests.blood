@@ -34,24 +34,29 @@ test "warn on the strip and leave the explanation to the open panel" {
     assert s.warning() == "Too big."
 }
 
-test "the seated player's View and Right stay out of the game, then return to the very same pad" {
+test "seated players keep both pads, even with the panel open" {
     let s = Live { game: "test", files: blood_types.Files {}, panel: blood_types.Overlay.new() }
-    let pads = app.Pads.new()
-    let raw = ui.Pad.new()
-    raw.on = true
-    let game = raw.clone()
-    for key in [ui.PAD_BACK, ui.PAD_RIGHT] {
-        raw.down[key.to_u64()] = true
-        for i in 0..2u64 { pads.list[i].v[6 + key.to_u64()] = 1.0 }
+    let rules = blood_types.BloodTypes {}
+    let keys = app.Input.new()
+    let pads = [ui.Pad.new(), ui.Pad.new()]
+    for i in 0..2u64 {
+        pads[i].index = i
+        pads[i].on = true
+        pads[i].down[ui.PAD_BACK.to_u64()] = true
+        pads[i].hit[ui.PAD_DOWN.to_u64()] = true
+        pads[i].down[ui.PAD_DOWN.to_u64()] = true
     }
-    let pad = logic.Pad { v: pads.list[1].v.clone() }
-    filter_pad(mut pad, raw, game, false)
-    s.lend(mut pads, 1, pad)
-    assert pads.list[1].v.all({ v => v == 0.0 })
-    assert pads.list[0].v[10] == 1.0 && pads.list[0].v[20] == 1.0
-    pads.lead = 0
-    s.give_back(mut pads)
-    assert pads.list[1].v[10] == 1.0 && pads.list[1].v[20] == 1.0
+    for lead in [0u64, 1, 0] {
+        pads[1].ly = -lead.to_f32()
+        s.input(mut rules, keys, pads[lead], kit.TICK, true)
+        assert !s.panel.open && s.panel.keys.view == ui.PAD_NONE
+    }
+    s.panel.show(rules)
+    s.input(mut rules, keys, pads[1], kit.TICK, true)
+    assert s.panel.open && !s.panel.pad.on
+    s.panel.close()
+    s.input(mut rules, keys, pads[0], kit.TICK, false)
+    assert s.panel.keys.view == ui.PAD_BACK && s.panel.open
 }
 
 test "a panel shortcut stays out of the game, including the frame the panel closes" {

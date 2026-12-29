@@ -35,6 +35,8 @@ if g.session.on() { g.k.desc.weather.fog = g.session.rules.num("mist") }
 
 Run `node tools/bones types play meadow`. During play, `\` opens the panel and frees the mouse.
 While the game's own page is up (`k.lay_aside(true)`), it keeps the controls. The panel waits.
+Draw your page only when `k.aside && !g.session.opened()`. In a game with seats the pads
+belong to the players. Use the keyboard or tap the strip to switch versions.
 On a local web page use [a relay](../../docs/BLOOD_TYPES_PROTOCOL.md#local-web-relay).
 For replay start with `blood_types.BloodTypes { moment: true }`. For example, to let Backspace
 repeat a sound, play it again when `g.session.replay` is true after `begin`.

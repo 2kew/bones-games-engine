@@ -16,6 +16,7 @@ fn BloodTypes.land(mut t: BloodTypes, id: str, move r: Round, startup: bool) {
     t.current = if t.round.based { YOURS } else { ORIGINAL }
     t.release()
     t.fresh = true
+    t.photo = false
     t.order.clear()
     t.sent = ""
     t.seq = 0

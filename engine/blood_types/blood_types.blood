@@ -91,6 +91,8 @@ pub struct BloodTypes {
     refused: str = ""
     pending: Pending = Pending {}
     resume: str = ""
+    // Only for a scratch copy made by types look. Never written back to live.json.
+    photo: bool = false
     current: u64 = ORIGINAL
     fresh: bool = true
     // The values in play before this round arrived, including dials outside the round.

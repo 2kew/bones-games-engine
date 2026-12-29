@@ -477,7 +477,7 @@ fn Overlay.strip(mut o: Overlay, mut c: ui.Canvas, p: Panel, width: f32, phone: 
 /// Last on the game's canvas, after Ui.finish. Leaves the centre of a wide screen free.
 pub fn Overlay.draw(mut o: Overlay, mut c: ui.Canvas, t: BloodTypes) {
     o.targets.clear()
-    if c.w < 1.0 || c.h < 1.0 { return }
+    if t.photo || c.w < 1.0 || c.h < 1.0 { return }
     let phone = c.w < c.h
     o.scale = ui.scale_for(c.w, c.h, o.touch || phone)
     let safe = ui.phone_insets(c.w, c.h)

@@ -11,6 +11,7 @@ import { ROOT, Session, alive, sleep } from '../core.mjs'
 import { launch } from '../link.mjs'
 import { serve } from '../mcp.mjs'
 import { OPS } from '../ops.mjs'
+import { load, save } from '../png.mjs'
 
 const example = file => JSON.parse(readFileSync(join(ROOT, file), 'utf8').split('```json')[1].split('```')[0])
 const lesson = () => example('skills/bones/references/blood-types.md')
@@ -171,6 +172,19 @@ test('techniques are whole words, with or without spaces, hyphens and a final s'
   }
   r.takes[1].say = 'See chaos.'
   await assert.rejects(check(r), /Put "AO"/)
+})
+test('a technique can be part of a sentence without spaces', async t => {
+  const { check } = game(t), r = lesson()
+  r.takes = r.takes.slice(0, 2)
+  r.takes[1].name = 'Watch'
+  for (const [term, say] of [['体积雾', '注意体积雾的变化'], ['ぼかし', '背景にぼかしを入れる'],
+    ['フォグ', 'フォグが濃くなる'], ['หมอก', 'มองดูหมอกในป่า'], ['안개', '안개를 보세요']]) {
+    r.parts[0].term = term
+    r.takes[1].say = say
+    await check(r)
+    r.takes[1].say = 'Watch.'
+    await assert.rejects(check(r), /Adjust parts/)
+  }
 })
 test('a second route through Original cannot hide a technique', async t => {
   const { check, put } = game(t), r = lesson()
@@ -425,6 +439,83 @@ test('suggested commands quote paths literally in Bash, PowerShell and cmd', asy
   assert.equal(commands.length, 6)
   for (const line of commands) assert.match(line, /^node tools\/bones types (play GAME|wait) --game ('.*'|".*")$/)
 })
+test('look uses private copies and one build, compares along the lesson and warns about small changes', async t => {
+  const { dir, box, put, round } = game(t), r = lesson()
+  const session = new Session('types-look-' + process.pid)
+  t.after(() => rmSync(session.dir, { recursive: true, force: true }))
+  const args = { action: 'look', round: 'sword_hit', game: dir, play: 'press Space', frame: 15 }
+  put('round.json', r)
+  put('live.json', { game: 'sword_hit', take: 'fog', at: Date.now() })
+  put('cursor.json', { seq: 1 })
+  put('replies.jsonl', JSON.stringify(answer(2)) + '\n')
+  const snapshot = () => fs.readdirSync(box).map(f => [f, readFileSync(join(box, f))])
+  const before = snapshot(), boxes = [], scripts = []
+  let builds = 0
+  const build = (ctx, game, web) => { builds++; assert.equal(game, 'sword_hit'); assert.equal(web, false); return 'built' }
+  const capture = (ctx, game, o) => {
+    assert.equal(o.exe, 'built')
+    assert.equal(o.headless, true)
+    assert.equal(o.frames, 15)
+    const copy = o.env.BONES_BLOOD_TYPES
+    assert.notEqual(copy, box)
+    boxes.push(copy)
+    scripts.push(readFileSync(o.script, 'utf8'))
+    assert.deepEqual(JSON.parse(readFileSync(join(copy, 'round.json'))), r)
+    const live = join(copy, 'live.json'), state = JSON.parse(readFileSync(live))
+    assert.equal(state.photo, true)
+    writeFileSync(live, JSON.stringify({ ...state, photo: undefined, dials: { ...sun, mist: { original: 0.02 } } }))
+    // One hundred pixels. A shift of 16 or less in a channel does not count.
+    const px = Buffer.alloc(400, 255)
+    const n = { original: 0, plain: 30, fog: 32, back: 70, both: 33, yours: 60 }[state.take]
+    for (let i = 0; i < n; i++) px[i * 4] = 238
+    if (state.take === 'both') px[399 - 2] = 239
+    save(o.shot, { w: 10, h: 10, px })
+  }
+  const run = () => OPS.types.run({ session }, args, build, capture)
+  const result = await run()
+  assert.equal(builds, 1)
+  assert.equal(new Set(boxes).size, 5)
+  assert.ok(boxes.every(b => !existsSync(b)))
+  assert.equal(new Set(scripts).size, 1)
+  assert.match(scripts[0], /1 44 /)
+  assert.deepEqual(snapshot(), before)
+  assert.match(result.text, /A - Plain light against Original: 30.00%/)
+  assert.match(result.text, /B - Volumetric fog against A - Plain light: 2.00%/)
+  assert.match(result.text, /D - God rays against B - Volumetric fog: 1.00% changed. Warning.*\n.*beginner.*--play/)
+  assert.equal(result.text.match(/Warning/g).length, 1)
+  assert.ok(load(result.images[0]).w > 20)
+  // A later letter can supply the one missing step. The draft takes precedence over the player's round.
+  r.takes = [r.takes[0], r.takes[3], r.takes[2]]
+  r.takes[1].say = 'Volumetric fog catches the backlight.'
+  writeFileSync(round, JSON.stringify(r))
+  args.file = round
+  assert.match((await run()).text, /B - God rays against C - Backlight/)
+  assert.deepEqual(snapshot(), before)
+})
+test('look explains identical pictures and refuses an unconfirmed version or a bad frame', async t => {
+  const { dir, put } = game(t), session = new Session('types-still-' + process.pid)
+  t.after(() => rmSync(session.dir, { recursive: true, force: true }))
+  const args = { action: 'look', round: 'sword_hit', game: dir }
+  const run = (capture, build = () => 'test') => OPS.types.run({ session }, args, build, capture)
+  await assert.rejects(run(assert.fail, assert.fail), /No round.*\n.*--file/)
+  const r = lesson()
+  r.takes = [r.takes[1], r.takes[2]]
+  put('round.json', r)
+  await assert.rejects(run(() => {}), /did not confirm/)
+  const result = await run((ctx, game, o) => {
+    assert.equal(o.frames, 60)
+    const live = join(o.env.BONES_BLOOD_TYPES, 'live.json')
+    writeFileSync(live, JSON.stringify({ ...JSON.parse(readFileSync(live)), dials: { ...sun, mist: { original: 0.02 } } }))
+    save(o.shot, { w: 2, h: 2, px: Buffer.alloc(16) })
+  })
+  assert.match(result.text, /B - Backlight against Y - What you had: 0.00% changed.*\n.*Sound and feel/)
+  assert.notEqual(result.ok, false)
+  for (const frame of [0, 0.5, 108001]) {
+    args.frame = frame
+    await assert.rejects(run(assert.fail, assert.fail), /whole frame/)
+  }
+  await assert.rejects(OPS.types.run({}, { ...args, action: 'play' }, assert.fail), /Only types look/)
+})
 test('play builds the named native game and starts it on the same mailbox as push', async t => {
   const { dir, box, put, run } = game(t)
   const ctx = { session: new Session('types-play-' + process.pid) }
@@ -472,6 +563,26 @@ test('play checks the package, other copies, missing programs and a delayed star
   process.env = { ...original, BONES_HEADLESS: '1', BONES_FRAMES: '' }
   await assert.rejects(OPS.types.run(ctx, args, () => process.execPath, (name, o) =>
     launch(name, { ...o, args: ['-e', 'setTimeout(() => { console.log("[bones] missing model"); process.exit(1) }, 1100)'] })), /stopped during startup.*missing model/)
+})
+test('play names the other game in a new report, including on a clean quit', async t => {
+  const { dir, put } = game(t), ctx = { session: new Session('types-name-' + process.pid) }
+  const original = process.env
+  t.after(() => { process.env = original; rmSync(ctx.session.dir, { recursive: true, force: true }) })
+  for (const frames of ['', '1']) {
+    process.env = { ...original, BONES_HEADLESS: '1', BONES_FRAMES: frames }
+    put('live.json', { at: 0, game: 'old' })
+    const child = new EventEmitter()
+    child.unref = () => {}
+    const start = () => {
+      setTimeout(() => {
+        put('live.json', { game: 'meadow', at: frames ? 0 : Date.now() })
+        if (frames) child.emit('exit', 0)
+      }, 20)
+      return child
+    }
+    await assert.rejects(OPS.types.run(ctx, { action: 'play', round: 'sword_hit', game: dir }, () => 'test', start),
+      /live.json reports "meadow", expected "sword_hit".*\n.*Session.open/)
+  }
 })
 test('a slow build gets its own time, an old report cannot confirm startup', async t => {
   const { dir, put } = game(t), ctx = { session: new Session('types-slow-' + process.pid) }

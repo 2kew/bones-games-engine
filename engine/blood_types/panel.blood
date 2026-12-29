@@ -540,6 +540,7 @@ fn writes(k: u32, c: u32) -> bool {
 /// Once per frame after the file poll, before game input, even during hitstop. The source devices stay intact.
 /// Set 'visible' false for a hidden window. Tell App.keyboard whether 'typing()' is true after this.
 pub fn Overlay.input(mut o: Overlay, mut t: BloodTypes, i: app.Input, pad: ui.Pad, dt: f32) {
+    if t.photo { o.game = i.clone(); o.pad = pad.clone(); return }
     o.caret = o.note.floor_char_boundary(std.num.min(o.caret, o.note.len()))
     o.age += dt
     o.card -= dt
